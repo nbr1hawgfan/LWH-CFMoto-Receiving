@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#C41230">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CFMoto Rcv">
+<title>CFMoto Receiving | LWH</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <button id="backBtn" class="back" hidden>&lsaquo; Loads</button>
+  <div class="brand"><span class="brand-co">LWH</span><span class="brand-app">CFMoto Receiving</span></div>
+  <div class="pills">
+    <span id="netPill" class="pill">Checking</span>
+    <span id="queuePill" class="pill pill-warn" hidden>0 to send</span>
+  </div>
+  <div class="wx"><span id="clock">--:--</span><span id="wxNow"></span><span id="wxDay"></span></div>
+</header>
+<div id="updateBar" class="update-bar" hidden>A new version is ready. <button id="reloadBtn" class="btn btn-small">Reload</button></div>
+
+<!-- ============ HOME ============ -->
+<main id="viewHome" class="view">
+  <section id="signCard" class="card sign-card" hidden>
+    <h3>Who is receiving?</h3>
+    <p class="hint">Type your name and the crew code from the LWH manager. You only do this once on this phone.</p>
+    <div class="grid2">
+      <label class="field"><span>First and last name</span><input id="siName" class="big" autocomplete="name" maxlength="60"></label>
+      <label class="field"><span>Crew code</span><input id="siCode" class="big" type="password" inputmode="numeric" maxlength="12"></label>
+    </div>
+    <p id="siMsg" class="msg err" role="alert"></p>
+    <button id="siBtn" class="btn btn-primary btn-xl">Start</button>
+  </section>
+
+  <div id="whoBar" class="who-bar" hidden>
+    <span>Receiving: <strong id="whoName"></strong> <span class="meta" id="whoSite"></span></span>
+    <button id="whoChange" class="link-btn">Not you?</button>
+  </div>
+
+  <div id="homeActions" class="home-actions">
+    <label class="btn btn-primary btn-xl" for="newPhoto">1. New load: take a photo of the BOL</label>
+    <input id="newPhoto" type="file" accept="image/*" capture="environment" hidden>
+    <button id="newManual" class="btn btn-xl btn-plain">New load: no BOL photo, type it in</button>
+  </div>
+
+  <h2 class="section-title">Loads on this phone</h2>
+  <div id="loadList" class="load-list"></div>
+
+  <details class="settings">
+    <summary>Settings and help</summary>
+    <label class="check"><input type="checkbox" id="setCam"> Open the camera when scanning starts (turn off if you use a Bluetooth scanner)</label>
+    <p class="meta" id="ocrInfo"></p>
+    <p class="meta">Every scan and photo is saved on this phone first. Loads send when you tap <strong>Finish and send</strong>; with no signal they wait and send by themselves when signal comes back.</p>
+    <p class="meta">Site: <span id="siteLbl"></span> &middot; <span id="verLbl"></span></p>
+  </details>
+</main>
+
+<!-- ============ BOL FORM ============ -->
+<main id="viewForm" class="view" hidden>
+  <h2 id="formTitle" class="page-title">New load: check the BOL</h2>
+  <div id="ocrBox" class="ocr-box" hidden>
+    <img id="ocrImg" alt="BOL photo">
+    <div>
+      <div id="ocrStatus" class="ocr-status">Reading the BOL...</div>
+      <div class="bar"><i id="ocrBar"></i></div>
+      <div id="ocrNote" class="meta"></div>
+    </div>
+  </div>
+  <form id="loadForm" autocomplete="off" novalidate>
+    <div class="grid2">
+      <label class="field"><span>Shipper <b class="req">*</b></span><select id="fShipper" class="big"></select></label>
+      <label class="field"><span>PO / Bill-To Ref <b class="req">*</b></span><input id="fPo" class="big" autocapitalize="characters" placeholder="CFM-26CFTTN-000000-0"></label>
+      <label class="field"><span>BOL number</span><input id="fBol" class="big" autocapitalize="characters"></label>
+      <label class="field"><span>Order number</span><input id="fOrder" class="big" autocapitalize="characters"></label>
+      <label class="field"><span>Units on BOL</span><input id="fExpected" class="big" inputmode="numeric"></label>
+      <label class="field"><span>Carrier</span><input id="fCarrier" class="big"></label>
+      <label class="field"><span>Trailer / container</span><input id="fTrailer" class="big" autocapitalize="characters"></label>
+      <label class="field"><span>Seal</span><input id="fSeal" class="big" autocapitalize="characters"></label>
+      <label class="field"><span>ArcBest ref (801...)</span><input id="fArc" class="big" inputmode="numeric"></label>
+      <label class="field"><span>Lot (arrival date)</span><input id="fLot" class="big" placeholder="mm-dd-yy"></label>
+    </div>
+    <label class="field"><span>Notes</span><textarea id="fNotes" class="big" rows="2"></textarea></label>
+    <div id="bolExtra" class="meta bol-extra"></div>
+    <p id="formMsg" class="msg err" role="alert"></p>
+    <div class="tool-row">
+      <button type="submit" id="formSave" class="btn btn-primary btn-xl">Looks right: start scanning units</button>
+      <button type="button" id="formCancel" class="btn btn-xl btn-plain">Cancel</button>
+    </div>
+  </form>
+</main>
+
+<!-- ============ LOAD ============ -->
+<main id="viewLoad" class="view" hidden>
+  <div class="load-head">
+    <div class="lh-grid">
+      <div><span class="lbl">PO</span><strong id="lhPo"></strong></div>
+      <div><span class="lbl">BOL</span><strong id="lhBol"></strong></div>
+      <div><span class="lbl">Trailer</span><strong id="lhTrailer"></strong></div>
+      <div><span class="lbl">Carrier</span><strong id="lhCarrier"></strong></div>
+    </div>
+    <div class="stat"><strong id="lhCount">0</strong><span id="lhExp">units</span></div>
+  </div>
+  <div id="statusBox"></div>
+
+  <div id="openTools">
+    <button id="scanBtn" class="btn btn-primary btn-xl">2. Scan units (Item, VIN, Color)</button>
+    <div class="tool-row mt">
+      <label class="btn btn-plain grow" for="bolPhoto">Add BOL page photo</label>
+      <input id="bolPhoto" type="file" accept="image/*" capture="environment" hidden>
+      <button id="editBtn" class="btn btn-plain grow">Edit BOL info</button>
+    </div>
+  </div>
+
+  <h2 class="section-title">Units <span id="unitCountLbl" class="meta"></span></h2>
+  <div id="itemSummary" class="item-summary"></div>
+  <div class="table-wrap"><table class="units"><tbody id="unitBody"></tbody></table></div>
+
+  <h2 class="section-title">BOL photos</h2>
+  <div id="photoGrid" class="photo-grid"></div>
+
+  <div id="sendCard" class="card send-card">
+    <h3>3. Finish and send</h3>
+    <ul id="checklist" class="checklist"></ul>
+    <button id="closeBtn" class="btn btn-primary btn-xl">Finish load and send to the office</button>
+  </div>
+
+  <div class="tool-row mt">
+    <button id="pdfBtn" class="btn btn-plain grow">Download PDF</button>
+    <button id="csvBtn" class="btn btn-plain grow">Download CSV</button>
+    <button id="reopenBtn" class="btn btn-plain grow" hidden>Reopen load</button>
+    <button id="delBtn" class="btn btn-danger grow">Delete load</button>
+  </div>
+</main>
+
+<!-- ============ SCANNER: 3 steps per unit, camera stays open ============ -->
+<div id="guide" class="guide" hidden>
+  <div class="g-top">
+    <div class="g-count"><strong id="gCount">0</strong><span id="gExp"></span></div>
+    <button id="gDone" class="btn">Done scanning</button>
+  </div>
+  <div class="g-steps" id="gSteps">
+    <div class="g-step" data-s="item"><b>1</b><span>ITEM</span><em id="slItem">scan</em></div>
+    <div class="g-step" data-s="vin"><b>2</b><span>VIN</span><em id="slVin">scan</em></div>
+    <div class="g-step" data-s="color"><b>3</b><span>COLOR</span><em id="slColor">scan</em></div>
+  </div>
+  <div class="g-main">
+    <div class="g-prompt" id="gPrompt">Scan the ITEM</div>
+    <div class="g-help" id="gHelp"></div>
+    <div id="camReader" class="g-cam"></div>
+    <p id="scanMsg" class="scan-msg" role="status"></p>
+    <div id="pickBox" class="pick-box" hidden></div>
+    <div class="g-tools">
+      <button id="gType" class="btn btn-small">Type it instead</button>
+      <button id="gClear" class="btn btn-small">Start this unit over</button>
+      <button id="gCam" class="btn btn-small">Camera off (Bluetooth scanner)</button>
+    </div>
+    <input id="scanIn" class="g-in" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="go" aria-label="Scanner input" tabindex="-1">
+  </div>
+</div>
+
+<div id="viewer" class="viewer" hidden><img id="viewerImg" alt="Photo"><button id="viewerClose" class="btn">Close</button></div>
+<div id="busy" class="busy" hidden><div><span id="busyText">Working...</span><div class="bar"><i id="busyBar"></i></div></div></div>
+
+<script src="vendor/zxing/zxing-reader.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/JsBarcode.all.min.js"></script>
+<script src="vendor/tesseract/tesseract.min.js"></script>
+<script src="config.js"></script>
+<script src="items.js"></script>
+<script src="bol.js"></script>
+<script src="packet.js"></script>
+<script src="scanner.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

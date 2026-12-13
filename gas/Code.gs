@@ -1,0 +1,229 @@
+/**
+ * CFMoto Receiving - Apps Script backend (v1.0.0)
+ *
+ * The phone app posts one finished load at a time. For each load this script:
+ *   1. writes the load to the "Loads" tab and every unit to the "Units" tab of the log sheet
+ *      (sending the same load again replaces its rows, it never doubles them),
+ *   2. files the PDF, the CSV and the BOL photos in a Drive folder for that load (Drive folder / date / load),
+ *   3. emails the office with the PDF and CSV attached.
+ *
+ * Temporary by design: nothing goes to Supabase. When fiber and the WMS are live, stop using the app and keep
+ * the sheet and the Drive folders as the record.
+ *
+ * Setup (once):
+ *   1. New Apps Script project (script.google.com) under the account that should own the sheet and folders.
+ *      Paste this file as Code.gs. Project Settings > Time zone: (GMT-06:00) Central Time.
+ *   2. Run setup() and approve the permissions. The Execution log shows the CREW CODE, the sheet link and
+ *      the folder link.
+ *   3. Project Settings > Script Properties: set OFFICE_EMAILS (comma separated). CC_EMAILS is optional.
+ *      CREW_CODE can be changed there any time (phones with the old code are told to re-enter it).
+ *   4. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the /exec link into
+ *      config.js (api: ...) in the GitHub repo.
+ *   5. After changing this code: Deploy > Manage deployments > edit (pencil) > Version: New version > Deploy.
+ *      The /exec link stays the same.
+ */
+
+const APP_NAME = 'CFMoto Receiving';
+const LOAD_HEADERS = ['Received (closed)', 'Load ref', 'Site', 'Shipper', 'Bill-to', 'PO', 'Order no', 'BOL no', 'Lot', 'ArcBest ref',
+  'Carrier', 'Trailer', 'Seal', 'Units on BOL', 'Units scanned', 'Count check', 'Received by', 'BOL photos', 'Load folder', 'PDF',
+  'Notes', 'Warnings', 'Last sent', 'Times sent', 'Load ID', 'Entered in WMS', 'Send ID'];
+const UNIT_HEADERS = ['Load ref', 'PO', 'BOL no', 'Lot', 'Unit #', 'Item', 'Description', 'VIN', 'Color', 'Qty', 'Scanned at',
+  'Scanned by', 'Received (closed)', 'Load ID'];
+
+function props_() { return PropertiesService.getScriptProperties(); }
+
+function setup() {
+  const p = props_();
+  if (!p.getProperty('CREW_CODE')) p.setProperty('CREW_CODE', String(Math.floor(100000 + Math.random() * 900000)));
+  if (!p.getProperty('OFFICE_EMAILS')) p.setProperty('OFFICE_EMAILS', Session.getEffectiveUser().getEmail());
+  if (!p.getProperty('SHEET_ID')) p.setProperty('SHEET_ID', SpreadsheetApp.create('CFMoto Receiving Log').getId());
+  if (!p.getProperty('FOLDER_ID')) p.setProperty('FOLDER_ID', DriveApp.createFolder('CFMoto Receiving Loads').getId());
+  const ss = SpreadsheetApp.openById(p.getProperty('SHEET_ID'));
+  sheet_(ss, 'Loads', LOAD_HEADERS);
+  sheet_(ss, 'Units', UNIT_HEADERS);
+  const def = ss.getSheetByName('Sheet1');
+  if (def && def.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(def);
+
+  Logger.log('CREW CODE (give to the crew, they type it once): ' + p.getProperty('CREW_CODE'));
+  Logger.log('OFFICE_EMAILS: ' + p.getProperty('OFFICE_EMAILS'));
+  Logger.log('Log sheet: ' + ss.getUrl());
+  Logger.log('Load folders: ' + DriveApp.getFolderById(p.getProperty('FOLDER_ID')).getUrl());
+  Logger.log('Email quota left today: ' + MailApp.getRemainingDailyQuota());
+}
+
+function doGet() { return json_({ ok: true, app: APP_NAME, time: new Date().toISOString() }); }
+
+function doPost(e) {
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const code = String(props_().getProperty('CREW_CODE') || '');
+    if (!code || String(body.code || '').trim() !== code) return json_({ ok: false, badCode: true, error: 'Crew code not accepted.' });
+    if (body.action === 'ping') return json_({ ok: true });
+    if (body.action === 'load') {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(30000);
+      try { return json_(saveLoad_(body)); } finally { lock.releaseLock(); }
+    }
+    return json_({ ok: false, error: 'Unknown action.' });
+  } catch (err) {
+    console.error(err && err.stack || err);
+    return json_({ ok: false, error: 'Office side error: ' + (err && err.message || err) });
+  }
+}
+
+function saveLoad_(body) {
+  const L = body.load || {};
+  if (!L.id || !L.ref) return { ok: false, error: 'Load is missing its ID.' };
+  const lines = (L.lines || []).slice().sort(function (a, b) { return a.n - b.n; });
+  const p = props_();
+  const ss = SpreadsheetApp.openById(p.getProperty('SHEET_ID'));
+  const loadsSh = sheet_(ss, 'Loads', LOAD_HEADERS), unitsSh = sheet_(ss, 'Units', UNIT_HEADERS);
+  // Same send arriving twice (signal dropped before the phone got the answer): already done, no second email
+  const prior = findRow_(loadsSh, LOAD_HEADERS.indexOf('Load ID') + 1, L.id);
+  if (prior && body.send_id && loadsSh.getRange(prior, LOAD_HEADERS.indexOf('Send ID') + 1).getValue() === body.send_id) {
+    return { ok: true, repeat: true, folderUrl: loadsSh.getRange(prior, LOAD_HEADERS.indexOf('Load folder') + 1).getValue(), emailedTo: p.getProperty('OFFICE_EMAILS') || '', row: prior };
+  }
+  const tz = Session.getScriptTimeZone();
+  const closed = L.closed_at ? new Date(L.closed_at) : new Date();
+
+  // ---- Drive: root / yyyy-MM-dd / "CFR-... PO" ----
+  const root = DriveApp.getFolderById(p.getProperty('FOLDER_ID'));
+  const day = child_(root, Utilities.formatDate(closed, tz, 'yyyy-MM-dd'));
+  const folder = child_(day, safe_(L.ref + ' ' + (L.po || L.bol_no || '')));
+  const pdfFile = put_(folder, body.pdf_name || (L.ref + '.pdf'), Utilities.base64Decode(body.pdf || ''), 'application/pdf');
+  const csvBlob = Utilities.newBlob(body.csv || '', 'text/csv', body.csv_name || (L.ref + '.csv'));
+  put_(folder, csvBlob.getName(), csvBlob.getBytes(), 'text/csv');
+  (body.photos || []).forEach(function (ph) { put_(folder, ph.name, Utilities.base64Decode(ph.b64 || ''), 'image/jpeg'); });
+
+  // ---- warnings for the office ----
+  const warnings = [];
+  const n = lines.length, exp = L.expected_pcs === '' || L.expected_pcs == null ? null : Number(L.expected_pcs);
+  if (exp != null && exp !== n) warnings.push('Count: BOL shows ' + exp + ', scanned ' + n + '.');
+  const bolVins = L.bol_vins || [];
+  const offBol = bolVins.length ? lines.filter(function (u) { return bolVins.indexOf(u.vin) < 0; }) : [];
+  if (offBol.length) warnings.push(offBol.length + ' VIN(s) not on the BOL list: ' + offBol.map(function (u) { return u.vin; }).join(', '));
+  if (!(body.photos || []).length) warnings.push('No BOL photo was taken.');
+  // VINs already received on another load (any phone)
+  const lastU = unitsSh.getLastRow();
+  if (lastU > 1) {
+    const vinCol = UNIT_HEADERS.indexOf('VIN') + 1, idCol = UNIT_HEADERS.indexOf('Load ID') + 1, refCol = UNIT_HEADERS.indexOf('Load ref') + 1;
+    const data = unitsSh.getRange(2, 1, lastU - 1, UNIT_HEADERS.length).getValues();
+    const seen = {};
+    data.forEach(function (r) { if (r[idCol - 1] !== L.id) seen[r[vinCol - 1]] = r[refCol - 1]; });
+    const dups = lines.filter(function (u) { return seen[u.vin]; });
+    if (dups.length) warnings.push('Already received on another load: ' + dups.map(function (u) { return u.vin + ' (' + seen[u.vin] + ')'; }).join(', '));
+  }
+
+  // ---- Loads tab (one row per load, replaced on resend) ----
+  const idColL = LOAD_HEADERS.indexOf('Load ID') + 1, sentCol = LOAD_HEADERS.indexOf('Times sent') + 1, wmsCol = LOAD_HEADERS.indexOf('Entered in WMS') + 1;
+  let row = findRow_(loadsSh, idColL, L.id);
+  const times = row ? (Number(loadsSh.getRange(row, sentCol).getValue()) || 1) + 1 : 1;
+  const wms = row ? loadsSh.getRange(row, wmsCol).getValue() === true : false;
+  const rec = [closed, L.ref, L.site, L.shipper, L.bill_to, L.po, L.order_no, L.bol_no, L.lot, L.arcbest_ref, L.carrier, L.trailer, L.seal,
+    exp == null ? '' : exp, n, exp == null ? '' : exp === n ? 'OK' : 'CHECK', L.closed_by || L.started_by || body.name || '', (body.photos || []).length,
+    folder.getUrl(), pdfFile.getUrl(), L.notes || '', warnings.join(' | '), new Date(), times, L.id, wms, body.send_id || ''];
+  if (!row) row = loadsSh.getLastRow() + 1;
+  // text columns are set to plain text first, so a lot like 12-15-26 or a seal like 0678490 stays as typed
+  ['PO', 'Order no', 'BOL no', 'Lot', 'ArcBest ref', 'Trailer', 'Seal'].forEach(function (nm) { loadsSh.getRange(row, LOAD_HEADERS.indexOf(nm) + 1).setNumberFormat('@'); });
+  loadsSh.getRange(row, 1, 1, rec.length).setValues([rec.map(function (v, i) { return LOAD_HEADERS[i] === 'Entered in WMS' || v instanceof Date || typeof v === 'number' ? v : String(v == null ? '' : v); })]);
+  loadsSh.getRange(row, 1).setNumberFormat('MM/dd/yyyy h:mm am/pm');
+  loadsSh.getRange(row, LOAD_HEADERS.indexOf('Last sent') + 1).setNumberFormat('MM/dd/yyyy h:mm am/pm');
+  loadsSh.getRange(row, wmsCol).insertCheckboxes();
+  if (wms) loadsSh.getRange(row, wmsCol).check();
+
+  // ---- Units tab (rows for this load are replaced on resend) ----
+  removeRows_(unitsSh, UNIT_HEADERS.indexOf('Load ID') + 1, L.id);
+  if (lines.length) {
+    const rows = lines.map(function (u) {
+      return [L.ref, L.po, L.bol_no, u.lot || L.lot, u.n, u.item, u.item_desc || '', u.vin, u.color, u.qty || 1,
+        u.scanned_at ? new Date(u.scanned_at) : '', u.scanned_by || '', closed, L.id];
+    });
+    const start = unitsSh.getLastRow() + 1;
+    unitsSh.getRange(start, 1, rows.length, rows[0].length).setNumberFormat('@').setValues(rows.map(function (r) { return r.map(function (v) { return v instanceof Date ? Utilities.formatDate(v, tz, 'MM/dd/yyyy h:mm a') : v; }); }));
+  }
+
+  // ---- email ----
+  const to = (p.getProperty('OFFICE_EMAILS') || Session.getEffectiveUser().getEmail()).trim();
+  const cc = (p.getProperty('CC_EMAILS') || '').trim();
+  const updated = times > 1;
+  const subject = (updated ? 'UPDATED ' : '') + 'Received: PO ' + (L.po || '-') + ' | BOL ' + (L.bol_no || '-') + ' | ' + n + ' unit' + (n === 1 ? '' : 's') +
+    (L.trailer ? ' | Trailer ' + L.trailer : '') + ' | ' + L.ref;
+  const opts = {
+    htmlBody: emailHtml_(L, lines, warnings, folder.getUrl(), ss.getUrl(), updated, closed, tz),
+    attachments: [pdfFile.getBlob(), csvBlob], name: APP_NAME
+  };
+  if (cc) opts.cc = cc;
+  MailApp.sendEmail(to, subject, plain_(L, lines, warnings, folder.getUrl()), opts);
+  return { ok: true, folderUrl: folder.getUrl(), emailedTo: to, row: row };
+}
+
+// ---------- email (table layout so Outlook shows it right) ----------
+function emailHtml_(L, lines, warnings, folderUrl, sheetUrl, updated, closed, tz) {
+  const cell = 'padding:6px 10px;border:1px solid #cccccc;font-family:Arial,sans-serif;font-size:15px;';
+  const head = 'padding:6px 10px;background:#000000;color:#ffffff;font-family:Arial,sans-serif;font-size:14px;text-align:left;';
+  const facts = [['PO / Bill-To Ref', L.po], ['BOL no', L.bol_no], ['Order no', L.order_no], ['Shipper', L.shipper], ['Site', (L.site_name || '') + ' (' + L.site + ')'],
+    ['Bill-to', L.bill_to], ['Lot', L.lot], ['ArcBest ref', L.arcbest_ref], ['Carrier', L.carrier], ['Trailer', L.trailer], ['Seal', L.seal],
+    ['Units on BOL', L.expected_pcs], ['Units scanned', String(lines.length)], ['Received by', L.closed_by || L.started_by],
+    ['Finished', Utilities.formatDate(closed, tz, 'MMM d, yyyy h:mm a')], ['Load ref', L.ref], ['Notes', L.notes]];
+  let h = '<table cellpadding="0" cellspacing="0" style="width:100%;max-width:760px;border-collapse:collapse;">' +
+    '<tr><td style="background:#C41230;color:#ffffff;padding:12px 14px;font-family:Arial,sans-serif;font-size:20px;font-weight:bold;border-bottom:5px solid #000000;">' +
+    (updated ? 'UPDATED - ' : '') + 'CFMoto load received: ' + h_(lines.length) + ' unit' + (lines.length === 1 ? '' : 's') + '</td></tr>';
+  if (warnings.length) {
+    h += '<tr><td style="background:#ffe3e7;color:#b3001b;padding:10px 14px;font-family:Arial,sans-serif;font-size:16px;font-weight:bold;">Check before entering:<br>' +
+      warnings.map(h_).join('<br>') + '</td></tr>';
+  }
+  h += '<tr><td style="padding:10px 0;"><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;">' +
+    facts.filter(function (f) { return f[1]; }).map(function (f) { return '<tr><td style="' + cell + 'font-weight:bold;width:170px;background:#f3f3f3;">' + h_(f[0]) + '</td><td style="' + cell + '">' + h_(f[1]) + '</td></tr>'; }).join('') +
+    '</table></td></tr>';
+  // totals by item + color
+  const by = {};
+  lines.forEach(function (u) { const k = u.item + ' | ' + u.color; by[k] = (by[k] || 0) + 1; });
+  h += '<tr><td style="padding:4px 0 10px;font-family:Arial,sans-serif;font-size:15px;"><b>By item and color:</b><br>' +
+    Object.keys(by).sort().map(function (k) { return h_(k) + ': <b>' + by[k] + '</b>'; }).join('<br>') + '</td></tr>';
+  h += '<tr><td><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' + head + '">#</th><th style="' + head + '">Item</th><th style="' + head + '">VIN</th><th style="' + head + '">Color</th></tr>' +
+    lines.map(function (u) { return '<tr><td style="' + cell + '">' + h_(u.n) + '</td><td style="' + cell + '">' + h_(u.item) + '</td><td style="' + cell + 'font-family:Consolas,monospace;">' + h_(u.vin) + '</td><td style="' + cell + '">' + h_(u.color) + '</td></tr>'; }).join('') +
+    '</table></td></tr>';
+  h += '<tr><td style="padding:12px 0;font-family:Arial,sans-serif;font-size:15px;">Attached: PDF load sheet (barcodes for WMS entry + BOL photos) and CSV of the units.<br>' +
+    '<a href="' + folderUrl + '">Load folder in Drive</a> &nbsp;|&nbsp; <a href="' + sheetUrl + '">Receiving log sheet</a></td></tr></table>';
+  return h;
+}
+function plain_(L, lines, warnings, folderUrl) {
+  return 'CFMoto load received\nPO ' + L.po + ' | BOL ' + L.bol_no + ' | Trailer ' + L.trailer + ' | ' + lines.length + ' units\n' +
+    (warnings.length ? 'CHECK: ' + warnings.join(' | ') + '\n' : '') + '\n' +
+    lines.map(function (u) { return u.n + '  ' + u.item + '  ' + u.vin + '  ' + u.color; }).join('\n') + '\n\nFolder: ' + folderUrl;
+}
+
+// ---------- helpers ----------
+function sheet_(ss, name, headers) {
+  let sh = ss.getSheetByName(name);
+  if (!sh) sh = ss.insertSheet(name);
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#000000').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+function findRow_(sh, col, value) {
+  const last = sh.getLastRow(); if (last < 2) return 0;
+  const vals = sh.getRange(2, col, last - 1, 1).getValues();
+  for (let i = 0; i < vals.length; i++) if (vals[i][0] === value) return i + 2;
+  return 0;
+}
+function removeRows_(sh, col, value) {
+  const last = sh.getLastRow(); if (last < 2) return;
+  const vals = sh.getRange(2, col, last - 1, 1).getValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (vals[i][0] !== value) continue;
+    let j = i; while (j > 0 && vals[j - 1][0] === value) j--;
+    sh.deleteRows(j + 2, i - j + 1); i = j;
+  }
+}
+function child_(parent, name) { const it = parent.getFoldersByName(name); return it.hasNext() ? it.next() : parent.createFolder(name); }
+function put_(folder, name, bytes, mime) {
+  const old = folder.getFilesByName(name);
+  while (old.hasNext()) old.next().setTrashed(true);   // resend replaces the file
+  return folder.createFile(Utilities.newBlob(bytes, mime, name));
+}
+function safe_(s) { return String(s || '').replace(/[\\/:*?"<>|#%]/g, '-').slice(0, 80); }
+function h_(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
