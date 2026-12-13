@@ -1,11 +1,12 @@
 /**
- * CFMoto Receiving - Apps Script backend (v1.0.0)
+ * CFMoto Receiving - Apps Script backend (v1.3.0)
  *
  * The phone app posts one finished load at a time. For each load this script:
  *   1. writes the load to the "Loads" tab and every unit to the "Units" tab of the log sheet
  *      (sending the same load again replaces its rows, it never doubles them),
- *   2. files the PDF, the CSV and the BOL photos in a Drive folder for that load (Drive folder / date / load),
- *   3. emails the office with the PDF and CSV attached.
+ *   2. files the BOL PDF (clean POD copy), the load sheet PDF, the CSV and the original BOL photos in a Drive folder
+ *      for that load (Drive folder / date / load),
+ *   3. emails the office with the BOL PDF, load sheet PDF and CSV attached.
  *
  * Temporary by design: nothing goes to Supabase. When fiber and the WMS are live, stop using the app and keep
  * the sheet and the Drive folders as the record.
@@ -26,7 +27,7 @@
 const APP_NAME = 'CFMoto Receiving';
 const LOAD_HEADERS = ['Received (closed)', 'Load ref', 'Site', 'Shipper', 'Bill-to', 'PO', 'Order no', 'BOL no', 'Lot', 'ArcBest ref',
   'Carrier', 'Trailer', 'Seal', 'Units on BOL', 'Units scanned', 'Count check', 'Received by', 'BOL photos', 'Load folder', 'PDF',
-  'Notes', 'Warnings', 'Last sent', 'Times sent', 'Load ID', 'Entered in WMS', 'Send ID'];
+  'Notes', 'Warnings', 'Last sent', 'Times sent', 'Load ID', 'Entered in WMS', 'Send ID', 'BOL PDF (POD)'];
 const UNIT_HEADERS = ['Load ref', 'PO', 'BOL no', 'Lot', 'Unit #', 'Item', 'Description', 'VIN', 'Color', 'Qty', 'Scanned at',
   'Scanned by', 'Received (closed)', 'Load ID'];
 
@@ -91,6 +92,7 @@ function saveLoad_(body) {
   const day = child_(root, Utilities.formatDate(closed, tz, 'yyyy-MM-dd'));
   const folder = child_(day, safe_(L.ref + ' ' + (L.po || L.bol_no || '')));
   const pdfFile = put_(folder, body.pdf_name || (L.ref + '.pdf'), Utilities.base64Decode(body.pdf || ''), 'application/pdf');
+  const bolFile = body.bol_pdf ? put_(folder, body.bol_pdf_name || ('BOL ' + L.ref + '.pdf'), Utilities.base64Decode(body.bol_pdf), 'application/pdf') : null;
   const csvBlob = Utilities.newBlob(body.csv || '', 'text/csv', body.csv_name || (L.ref + '.csv'));
   put_(folder, csvBlob.getName(), csvBlob.getBytes(), 'text/csv');
   (body.photos || []).forEach(function (ph) { put_(folder, ph.name, Utilities.base64Decode(ph.b64 || ''), 'image/jpeg'); });
@@ -121,7 +123,7 @@ function saveLoad_(body) {
   const wms = row ? loadsSh.getRange(row, wmsCol).getValue() === true : false;
   const rec = [closed, L.ref, L.site, L.shipper, L.bill_to, L.po, L.order_no, L.bol_no, L.lot, L.arcbest_ref, L.carrier, L.trailer, L.seal,
     exp == null ? '' : exp, n, exp == null ? '' : exp === n ? 'OK' : 'CHECK', L.closed_by || L.started_by || body.name || '', (body.photos || []).length,
-    folder.getUrl(), pdfFile.getUrl(), L.notes || '', warnings.join(' | '), new Date(), times, L.id, wms, body.send_id || ''];
+    folder.getUrl(), pdfFile.getUrl(), L.notes || '', warnings.join(' | '), new Date(), times, L.id, wms, body.send_id || '', bolFile ? bolFile.getUrl() : ''];
   if (!row) row = loadsSh.getLastRow() + 1;
   // text columns are set to plain text first, so a lot like 12-15-26 or a seal like 0678490 stays as typed
   ['PO', 'Order no', 'BOL no', 'Lot', 'ArcBest ref', 'Trailer', 'Seal'].forEach(function (nm) { loadsSh.getRange(row, LOAD_HEADERS.indexOf(nm) + 1).setNumberFormat('@'); });
@@ -150,7 +152,7 @@ function saveLoad_(body) {
     (L.trailer ? ' | Trailer ' + L.trailer : '') + ' | ' + L.ref;
   const opts = {
     htmlBody: emailHtml_(L, lines, warnings, folder.getUrl(), ss.getUrl(), updated, closed, tz),
-    attachments: [pdfFile.getBlob(), csvBlob], name: APP_NAME
+    attachments: (bolFile ? [bolFile.getBlob()] : []).concat([pdfFile.getBlob(), csvBlob]), name: APP_NAME
   };
   if (cc) opts.cc = cc;
   MailApp.sendEmail(to, subject, plain_(L, lines, warnings, folder.getUrl()), opts);
@@ -160,13 +162,13 @@ function saveLoad_(body) {
 // ---------- email (table layout so Outlook shows it right) ----------
 function emailHtml_(L, lines, warnings, folderUrl, sheetUrl, updated, closed, tz) {
   const cell = 'padding:6px 10px;border:1px solid #cccccc;font-family:Arial,sans-serif;font-size:15px;';
-  const head = 'padding:6px 10px;background:#000000;color:#ffffff;font-family:Arial,sans-serif;font-size:14px;text-align:left;';
+  const head = 'padding:6px 10px;background:#22303C;color:#ffffff;font-family:Arial,sans-serif;font-size:14px;text-align:left;';
   const facts = [['PO / Bill-To Ref', L.po], ['BOL no', L.bol_no], ['Order no', L.order_no], ['Shipper', L.shipper], ['Site', (L.site_name || '') + ' (' + L.site + ')'],
     ['Bill-to', L.bill_to], ['Lot', L.lot], ['ArcBest ref', L.arcbest_ref], ['Carrier', L.carrier], ['Trailer', L.trailer], ['Seal', L.seal],
     ['Units on BOL', L.expected_pcs], ['Units scanned', String(lines.length)], ['Received by', L.closed_by || L.started_by],
     ['Finished', Utilities.formatDate(closed, tz, 'MMM d, yyyy h:mm a')], ['Load ref', L.ref], ['Notes', L.notes]];
   let h = '<table cellpadding="0" cellspacing="0" style="width:100%;max-width:760px;border-collapse:collapse;">' +
-    '<tr><td style="background:#C41230;color:#ffffff;padding:12px 14px;font-family:Arial,sans-serif;font-size:20px;font-weight:bold;border-bottom:5px solid #000000;">' +
+    '<tr><td style="background:#22303C;color:#ffffff;padding:12px 14px;font-family:Arial,sans-serif;font-size:20px;font-weight:bold;border-bottom:6px solid #F5A300;">' +
     (updated ? 'UPDATED - ' : '') + 'CFMoto load received: ' + h_(lines.length) + ' unit' + (lines.length === 1 ? '' : 's') + '</td></tr>';
   if (warnings.length) {
     h += '<tr><td style="background:#ffe3e7;color:#b3001b;padding:10px 14px;font-family:Arial,sans-serif;font-size:16px;font-weight:bold;">Check before entering:<br>' +
@@ -183,7 +185,7 @@ function emailHtml_(L, lines, warnings, folderUrl, sheetUrl, updated, closed, tz
   h += '<tr><td><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;"><tr><th style="' + head + '">#</th><th style="' + head + '">Item</th><th style="' + head + '">VIN</th><th style="' + head + '">Color</th></tr>' +
     lines.map(function (u) { return '<tr><td style="' + cell + '">' + h_(u.n) + '</td><td style="' + cell + '">' + h_(u.item) + '</td><td style="' + cell + 'font-family:Consolas,monospace;">' + h_(u.vin) + '</td><td style="' + cell + '">' + h_(u.color) + '</td></tr>'; }).join('') +
     '</table></td></tr>';
-  h += '<tr><td style="padding:12px 0;font-family:Arial,sans-serif;font-size:15px;">Attached: PDF load sheet (barcodes for WMS entry + BOL photos) and CSV of the units.<br>' +
+  h += '<tr><td style="padding:12px 0;font-family:Arial,sans-serif;font-size:15px;">Attached: <b>BOL PDF</b> (clean copy of the signed BOL, for POD), the load sheet PDF (barcodes for WMS entry) and a CSV of the units.<br>' +
     '<a href="' + folderUrl + '">Load folder in Drive</a> &nbsp;|&nbsp; <a href="' + sheetUrl + '">Receiving log sheet</a></td></tr></table>';
   return h;
 }
@@ -197,8 +199,9 @@ function plain_(L, lines, warnings, folderUrl) {
 function sheet_(ss, name, headers) {
   let sh = ss.getSheetByName(name);
   if (!sh) sh = ss.insertSheet(name);
-  if (sh.getLastRow() === 0) {
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#000000').setFontColor('#ffffff');
+  const have = sh.getLastRow() === 0 ? 0 : sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].filter(String).length;
+  if (have < headers.length) {   // new sheet, or a column added in a newer version
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#22303C').setFontColor('#ffffff');
     sh.setFrozenRows(1);
   }
   return sh;

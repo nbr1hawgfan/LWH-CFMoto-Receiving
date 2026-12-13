@@ -30,7 +30,8 @@ window.LWH_CONFIG = {
   // VIN: 17 characters, no I/O/Q, check digit must match. Turn off only if a real VIN fails.
   vinCheckDigit: true,
 
-  photo: { maxSide: 1800, quality: 0.72 },
+  // BOL photos are kept large enough to read fine print; the POD copy is cleaned from them (docscan.js)
+  photo: { maxSide: 2400, quality: 0.78 },
 
   // Sent loads older than this are cleared off the phone (they stay in the Google Sheet, Drive and the email)
   keepSentDays: 14,

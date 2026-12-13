@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#C41230">
+<meta name="theme-color" content="#22303C">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="CFMoto Rcv">
@@ -142,7 +142,8 @@
   </div>
 
   <div class="tool-row mt">
-    <button id="pdfBtn" class="btn btn-plain grow">Download PDF</button>
+    <button id="bolPdfBtn" class="btn btn-plain grow">BOL PDF (POD)</button>
+    <button id="pdfBtn" class="btn btn-plain grow">Load sheet PDF</button>
     <button id="csvBtn" class="btn btn-plain grow">Download CSV</button>
     <button id="reopenBtn" class="btn btn-plain grow" hidden>Reopen load</button>
     <button id="delBtn" class="btn btn-danger grow">Delete load</button>
@@ -157,7 +158,7 @@
   <div class="cs-tip" id="csTip"></div>
 </div>
 
-<div id="viewer" class="viewer" hidden><img id="viewerImg" alt="Photo"><button id="viewerClose" class="btn">Close</button></div>
+<div id="viewer" class="viewer" hidden><img id="viewerImg" alt="Photo"><div class="tool-row"><button id="viewerToggle" class="btn" hidden>Use the original photo instead</button><button id="viewerClose" class="btn btn-primary">Close</button></div></div>
 <div id="busy" class="busy" hidden><div><span id="busyText">Working...</span><div class="bar"><i id="busyBar"></i></div></div></div>
 
 <script src="vendor/zxing/zxing-reader.js"></script>
@@ -167,6 +168,7 @@
 <script src="config.js"></script>
 <script src="items.js"></script>
 <script src="bol.js"></script>
+<script src="docscan.js"></script>
 <script src="packet.js"></script>
 <script src="scanner.js"></script>
 <script src="app.js"></script>

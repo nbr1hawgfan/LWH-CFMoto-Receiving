@@ -38,8 +38,8 @@
   }
 
   function header(doc, L, page, ref) {
-    doc.setFillColor(196, 18, 48); doc.rect(0.4, 0.35, 10.2, 0.42, 'F');
-    doc.setFillColor(0, 0, 0); doc.rect(0.4, 0.77, 10.2, 0.05, 'F');
+    doc.setFillColor(34, 48, 60); doc.rect(0.4, 0.35, 10.2, 0.42, 'F');
+    doc.setFillColor(245, 163, 0); doc.rect(0.4, 0.77, 10.2, 0.06, 'F');
     doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
     doc.text('CFMoto Receiving - load sheet', 0.55, 0.63);
     doc.setFontSize(10); doc.setFont('helvetica', 'normal');
@@ -117,7 +117,7 @@
     const cols = [['#', 0.35], ['Item', 2.45], ['Lot', 1.3], ['VIN (Comments / serial)', 3.55], ['Color', 2.55]];
     const rowH = 0.8;
     function tableHead() {
-      doc.setFillColor(0, 0, 0); doc.rect(0.4, y, 10.2, 0.26, 'F');
+      doc.setFillColor(34, 48, 60); doc.rect(0.4, y, 10.2, 0.26, 'F');
       doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5);
       let x = 0.4; cols.forEach((c) => { doc.text(c[0], x + 0.06, y + 0.18); x += c[1]; });
       doc.setTextColor(0); y += 0.26;
@@ -152,9 +152,10 @@
     const bols = (L.photos || []).filter((p) => p.kind === 'BOL');
     const others = (L.photos || []).filter((p) => p.kind !== 'BOL');
     bols.forEach((p, i) => {
+      const im = pick(p);
       doc.addPage(); header(doc, L, 0, ref);
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text('BOL photo ' + (i + 1) + ' of ' + bols.length, 0.4, 1.05);
-      fitImage(doc, p.dataUrl, 0.4, 1.15, 10.2, 6.95, p.w || 1, p.h || 1);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text('BOL page ' + (i + 1) + ' of ' + bols.length, 0.4, 1.05);
+      fitImage(doc, im.dataUrl, 0.4, 1.15, 10.2, 6.95, im.w || 1, im.h || 1);
     });
     for (let i = 0; i < others.length; i += 2) {
       doc.addPage(); header(doc, L, 0, ref);
@@ -170,5 +171,31 @@
     return doc.output('datauristring');
   }
 
-  window.Packet = { build };
+  // The cleaned page when there is one (unless someone chose the original photo)
+  function pick(p) { return p.clean && p.use !== 'orig' ? p.clean : p; }
+
+  /* BOL only, as a clean document for POD: portrait letter, one BOL page per sheet, a small receipt line at the bottom. */
+  function buildBol(L) {
+    let doc = null;
+    const bols = (L.photos || []).filter((p) => p.kind === 'BOL');
+    const recd = L.closed_at || L.updated_at || L.created_at;
+    const when = recd ? new Date(recd).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    bols.forEach((p, i) => {
+      const im = pick(p);
+      const land = (im.w || 1) > (im.h || 1) * 1.15;   // a landscape page gets a landscape sheet
+      const orient = land ? 'landscape' : 'portrait';
+      if (!doc) doc = new window.jspdf.jsPDF({ orientation: orient, unit: 'in', format: 'letter', compress: true });
+      else doc.addPage('letter', orient);
+      const PW = land ? 11 : 8.5, PH = land ? 8.5 : 11;
+      fitImage(doc, im.dataUrl, 0.3, 0.3, PW - 0.6, PH - 0.75, im.w || 1, im.h || 1);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(90);
+      doc.text('Received ' + when + ' at ' + (L.site_name || L.site) + (L.closed_by ? ' by ' + L.closed_by : '') + '  |  PO ' + (L.po || '-') + '  |  BOL ' + (L.bol_no || '-') +
+        '  |  ' + (L.lines || []).length + ' units scanned  |  ' + (L.ref || '') + '  |  Page ' + (i + 1) + ' of ' + bols.length, PW / 2, PH - 0.25, { align: 'center' });
+      doc.setTextColor(0);
+    });
+    if (!doc) { doc = new window.jspdf.jsPDF({ unit: 'in', format: 'letter' }); doc.setFontSize(14); doc.text('No BOL photo on this load.', 1, 1.5); }
+    return doc.output('datauristring');
+  }
+
+  window.Packet = { build, buildBol };
 })();

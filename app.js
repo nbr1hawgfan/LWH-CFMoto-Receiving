@@ -7,7 +7,7 @@
    Everything is kept on the phone (IndexedDB) until the Apps Script says it has it. */
 (function () {
   'use strict';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
   const CFG = window.LWH_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -203,7 +203,29 @@
       img.src = url;
     });
   }
-  function viewPhoto(src) { $('viewerImg').src = src; $('viewer').hidden = false; }
+  let viewing = null;   // BOL photo open in the viewer
+  function viewPhoto(src, p) {
+    viewing = p || null;
+    $('viewerImg').src = src;
+    $('viewerToggle').hidden = !(p && p.clean);
+    if (p && p.clean) $('viewerToggle').textContent = p.use === 'orig' ? 'Use the cleaned page' : 'Use the original photo instead';
+    $('viewer').hidden = false;
+  }
+  const bolImg = (p) => (p.clean && p.use !== 'orig' ? p.clean : p);
+
+  // BOL photos -> clean, scan-like pages for the POD copy (docscan.js). Runs after the BOL reader so it never slows it down.
+  let cleaning = null;
+  function cleanPhotos(L) {
+    cleaning = (cleaning || Promise.resolve()).then(async () => {
+      for (const p of L.photos.filter((x) => x.kind === 'BOL' && !x.clean && !x.cleanFailed)) {
+        await new Promise((r) => setTimeout(r, 30));
+        try { p.clean = await window.DocScan.clean(p.dataUrl); } catch (e) { p.cleanFailed = true; }
+        if (loads.includes(L)) await persist(L);
+        if (current === L && !views.load.hidden) renderPhotos();
+      }
+    });
+    return cleaning;
+  }
 
   // ---------- BOL FORM ----------
   const HEAD = [['fShipper', 'shipper'], ['fPo', 'po'], ['fBol', 'bol_no'], ['fOrder', 'order_no'], ['fExpected', 'expected_pcs'],
@@ -276,6 +298,7 @@
         onFirst: (f) => { if (!alive()) return; fill(f); $('ocrNote').textContent = 'First read is filled in (yellow). Double-checking now...'; }
       });
       URL.revokeObjectURL(src);
+      setTimeout(() => cleanPhotos(L), 200);
       if (!alive()) return;
       $('ocrBar').style.width = '100%';
       fill(r);
@@ -313,6 +336,7 @@
     if (isNew) loads.push(L);
     ocrRun++;
     await persist(L);
+    cleanPhotos(L);
     openLoad(L);
     if (isNew) setTimeout(() => goTo('item'), 100);   // straight from the BOL into scanning
   }
@@ -372,7 +396,8 @@
   }
   function renderPhotos() {
     const L = current, lk = locked();
-    $('photoGrid').innerHTML = L.photos.length ? L.photos.map((p, i) => '<div class="photo"><img src="' + p.dataUrl + '" data-view="' + i + '" alt="BOL page"><span class="ph-tag">BOL ' + (i + 1) + '</span>' +
+    $('photoGrid').innerHTML = L.photos.length ? L.photos.map((p, i) => '<div class="photo"><img src="' + bolImg(p).dataUrl + '" data-view="' + i + '" alt="BOL page"><span class="ph-tag">BOL ' + (i + 1) +
+      (p.clean ? (p.use === 'orig' ? ' (photo)' : ' (cleaned)') : p.cleanFailed ? '' : ' ...') + '</span>' +
       (lk ? '' : '<button class="ph-del" data-del="' + esc(p.id) + '">X</button>') + '</div>').join('') : '<div class="empty">No BOL photo. Tap "Add BOL page photo".</div>';
   }
   function checks() {
@@ -625,11 +650,13 @@
   async function syncLoad(L, visible) {
     if (visible) busy(true, 'Sending load ' + L.ref + '...');
     try {
+      await cleanPhotos(L);
       const pdf = window.Packet.build(L).split(',')[1];
+      const bolPdf = L.photos.length ? window.Packet.buildBol(L).split(',')[1] : '';
       const body = {
         action: 'load', send_id: L.send_id || L.id, code: settings.code || '', name: settings.name || '', device: settings.device, app_version: APP_VERSION,
         load: Object.assign({}, L, { photos: undefined, sync: undefined }),
-        pdf, pdf_name: fileBase(L) + '.pdf', csv: buildCsv(L), csv_name: fileBase(L) + '.csv',
+        pdf, pdf_name: fileBase(L) + ' load sheet.pdf', bol_pdf: bolPdf, bol_pdf_name: 'BOL ' + (L.bol_no || L.po || L.ref).replace(/[^A-Za-z0-9 ._-]/g, '-') + ' ' + L.ref + '.pdf', csv: buildCsv(L), csv_name: fileBase(L) + '.csv',
         photos: L.photos.map((p, i) => ({ name: fileBase(L) + ' BOL ' + (i + 1) + '.jpg', b64: p.dataUrl.split(',')[1] }))
       };
       const r = await api(body, 120000);
@@ -724,12 +751,12 @@
     try {
       const ph = await compress(file); URL.revokeObjectURL(ph.srcUrl);
       current.photos.push({ id: uid(), kind: 'BOL', dataUrl: ph.dataUrl, w: ph.w, h: ph.h, taken_at: new Date().toISOString() });
-      await persist(current); renderLoad();
+      await persist(current); renderLoad(); cleanPhotos(current);
     } catch (err) { alert(err.message); }
   });
   $('photoGrid').addEventListener('click', async (e) => {
     const v = e.target.dataset.view, d = e.target.dataset.del;
-    if (v != null) viewPhoto(current.photos[+v].dataUrl);
+    if (v != null) viewPhoto(bolImg(current.photos[+v]).dataUrl, current.photos[+v]);
     if (d && confirm('Remove this BOL photo?')) { current.photos = current.photos.filter((p) => p.id !== d); await persist(current); renderLoad(); }
   });
   $('unitBody').addEventListener('click', async (e) => {
@@ -752,7 +779,12 @@
     if (!sent && unitCount(L) && !confirm('Are you sure? This cannot be undone.')) return;
     await dbDel(L.id); loads = loads.filter((x) => x.id !== L.id); updatePills(); renderHome();
   });
-  $('pdfBtn').addEventListener('click', () => { busy(true, 'Building PDF...'); setTimeout(() => { try { download(window.Packet.build(current), fileBase(current) + '.pdf'); } finally { busy(false); } }, 50); });
+  $('pdfBtn').addEventListener('click', () => { busy(true, 'Building PDF...'); setTimeout(() => { try { download(window.Packet.build(current), fileBase(current) + ' load sheet.pdf'); } finally { busy(false); } }, 50); });
+  $('bolPdfBtn').addEventListener('click', async () => {
+    if (!current.photos.length) return alert('No BOL photo on this load yet.');
+    busy(true, 'Building BOL PDF...');
+    try { await cleanPhotos(current); download(window.Packet.buildBol(current), 'BOL ' + (current.bol_no || current.po || current.ref) + '.pdf'); } finally { busy(false); }
+  });
   $('csvBtn').addEventListener('click', () => {
     const url = URL.createObjectURL(new Blob([buildCsv(current)], { type: 'text/csv' }));
     download(url, fileBase(current) + '.csv'); setTimeout(() => URL.revokeObjectURL(url), 5000);
@@ -791,7 +823,13 @@
     if (e.key === 'Enter') { if (kb.length >= 3) { e.preventDefault(); enter(focusK, kb); } kb = ''; return; }
     if (e.key.length === 1) kb += e.key;
   });
-  $('viewerClose').addEventListener('click', () => { $('viewer').hidden = true; });
+  $('viewerClose').addEventListener('click', () => { $('viewer').hidden = true; viewing = null; });
+  $('viewerToggle').addEventListener('click', async () => {
+    const p = viewing; if (!p || !current) return;
+    p.use = p.use === 'orig' ? 'clean' : 'orig';
+    await persist(current); renderPhotos();
+    viewPhoto(bolImg(p).dataUrl, p);
+  });
   window.addEventListener('online', net);
   window.addEventListener('offline', net);
 

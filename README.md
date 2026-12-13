@@ -1,6 +1,6 @@
-# LWH CFMoto Receiving (v1.2.0)
+# LWH CFMoto Receiving (v1.3.0)
 
-Temporary inbound receiving for a CFMoto site that has phone signal but no LWH network or WMS yet.
+Temporary inbound receiving for a CFMoto site (graphite and amber look, on purpose unlike the other LWH and ArcBest apps) that has phone signal but no LWH network or WMS yet.
 Built from the camera scanner and BOL reader in LWH-Offline-Receiving, cut down to three scans per unit.
 Data goes to a Google Sheet and Drive through Apps Script, not Supabase, so nothing temporary lands in LWH Companion.
 
@@ -28,7 +28,10 @@ Leave it open on signal for a minute so the BOL reader (about 11 MB) downloads; 
 - **Email** (one per load): `Received: PO ... | BOL ... | 5 units | Trailer ... | CFR-yymmdd-xxxx`, with any
   "check before entering" warnings (count off, VIN not on BOL, VIN received on another load, no BOL photo),
   totals by item and color, and the unit list.
-- **Attached PDF**: page 1 is the load sheet with Code 128 barcodes for shipper, consignee, bill-to, PO, order no,
+- **Attached BOL PDF (POD copy)**: each BOL photo cropped to the page, straightened and cleaned to look like a scan,
+  one page per sheet, with a small "received at / by / PO / BOL" line at the bottom. If the cleanup crops wrong, tap the
+  BOL photo on the load page and pick **Use the original photo instead**.
+- **Attached load sheet PDF**: page 1 is the load sheet with Code 128 barcodes for shipper, consignee, bill-to, PO, order no,
   BOL no, lot and ArcBest ref, and per unit item / lot / VIN / color, so it can be scanned into BirdsEye later.
   Then the BOL photos. **Attached CSV**: one row per unit with the BOL fields on every row.
 - **Drive**: `CFMoto Receiving Loads / yyyy-mm-dd / CFR-... PO` holds the PDF, CSV and BOL photos.
@@ -59,7 +62,8 @@ Leave it open on signal for a minute so the BOL reader (about 11 MB) downloads; 
 | `index.html`, `app.css`, `app.js` | the app: loads, Item / VIN / Color entry boxes, send queue |
 | `scanner.js` | camera barcode reader (Android built-in reader, ZXing WebAssembly on iPhone) |
 | `bol.js` | BOL photo reader (Tesseract.js on the phone) and field parser for the CFMOTO Mexico and ArcBest/CWS BOLs |
-| `packet.js` | PDF load sheet with barcodes (jsPDF + JsBarcode) |
+| `packet.js` | PDF load sheet with barcodes, and the BOL PDF for POD (jsPDF + JsBarcode) |
+| `docscan.js` | turns a BOL photo into a clean, straightened page (runs on the phone) |
 | `config.js`, `items.js` | settings and the CFMOTO item list |
 | `sw.js` | offline cache |
 | `gas/Code.gs` | Apps Script: sheet + Drive + email |

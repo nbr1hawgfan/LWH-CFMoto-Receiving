@@ -1,10 +1,10 @@
 /* Offline cache for CFMoto Receiving. Bump VERSION with every deploy (must match APP_VERSION in app.js). */
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const CACHE = 'cfm-rcv-' + VERSION;
 const OCR = 'cfm-rcv-ocr';            // BOL text reader (~11 MB): kept across versions, filled on first use
 const ASSETS = [
   './', 'index.html', 'app.css', 'app.js', 'config.js', 'items.js', 'bol.js', 'packet.js', 'manifest.json',
-  'scanner.js', 'vendor/zxing/zxing-reader.js', 'vendor/zxing/zxing_reader.wasm', 'vendor/jspdf.umd.min.js', 'vendor/JsBarcode.all.min.js', 'vendor/tesseract/tesseract.min.js',
+  'scanner.js', 'docscan.js', 'vendor/zxing/zxing-reader.js', 'vendor/zxing/zxing_reader.wasm', 'vendor/jspdf.umd.min.js', 'vendor/JsBarcode.all.min.js', 'vendor/tesseract/tesseract.min.js',
   'icons/icon-192.png', 'icons/icon-512.png'
 ];
 
