@@ -1,4 +1,4 @@
-# LWH CFMoto Receiving (v1.0.0)
+# LWH CFMoto Receiving (v1.0.1)
 
 Temporary inbound receiving for a CFMoto site that has phone signal but no LWH network or WMS yet.
 Built from the camera scanner and BOL reader in LWH-Offline-Receiving, cut down to three scans per unit.

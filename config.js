@@ -7,7 +7,7 @@ window.LWH_CONFIG = {
 
   // Apps Script web app (/exec link) that saves each load to the Google Sheet + Drive and emails the office.
   // Paste the link from Deploy > Manage deployments after running setup() in gas/Code.gs.
-  api: 'PASTE_APPS_SCRIPT_EXEC_URL_HERE',
+  api: 'https://script.google.com/macros/s/AKfycbzaHBh9j0pBGDTwfVqyVHXXWgOreZcFtKrw3Z_BBiJNPa37ppBXS5cBzH9ndkEQf6L20A/exec',
 
   // Site being received at. Shown on the load and in the export; change if the new building gets a different code.
   site: { code: 'LWHZE', name: 'Zero Street' },

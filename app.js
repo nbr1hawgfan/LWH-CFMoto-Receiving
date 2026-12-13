@@ -7,7 +7,7 @@
    Everything is kept on the phone (IndexedDB) until the Apps Script says it has it. */
 (function () {
   'use strict';
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.0.1';
   const CFG = window.LWH_CONFIG;
   const $ = (id) => document.getElementById(id);
 
