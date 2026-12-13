@@ -54,8 +54,7 @@
 
   <details class="settings">
     <summary>Settings and help</summary>
-    <label class="check"><input type="checkbox" id="setCam"> Open the camera when scanning starts (turn off if you use a Bluetooth scanner)</label>
-    <p class="meta" id="ocrInfo"></p>
+        <p class="meta" id="ocrInfo"></p>
     <p class="meta">Every scan and photo is saved on this phone first. Loads send when you tap <strong>Finish and send</strong>; with no signal they wait and send by themselves when signal comes back.</p>
     <p class="meta">Site: <span id="siteLbl"></span> &middot; <span id="verLbl"></span></p>
   </details>
@@ -108,21 +107,33 @@
   </div>
   <div id="statusBox"></div>
 
-  <div id="openTools">
-    <button id="scanBtn" class="btn btn-primary btn-xl">2. Scan units (Item, VIN, Color)</button>
-    <div class="tool-row mt">
-      <label class="btn btn-plain grow" for="bolPhoto">Add BOL page photo</label>
-      <input id="bolPhoto" type="file" accept="image/*" capture="environment" hidden>
-      <button id="editBtn" class="btn btn-plain grow">Edit BOL info</button>
+  <section id="entry" class="entry">
+    <div class="entry-head">
+      <h2>Scan unit <span id="nextNo">1</span></h2>
+      <button id="camBtn" class="btn btn-small">Use camera</button>
     </div>
-  </div>
+    <div id="camReader" class="entry-cam" hidden></div>
+    <div class="entry-row">
+      <label class="ebox" data-k="item"><span>1. Item</span><input id="eItem" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="next" placeholder="Scan item"><em id="eItemNote"></em></label>
+      <label class="ebox" data-k="vin"><span>2. VIN</span><input id="eVin" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="next" placeholder="Scan VIN"><em id="eVinNote"></em></label>
+      <label class="ebox" data-k="color"><span>3. Color</span><input id="eColor" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="done" placeholder="Scan color"><em id="eColorNote"></em></label>
+    </div>
+    <p id="scanMsg" class="scan-msg" role="status"></p>
+    <div id="pickBox" class="pick-box" hidden></div>
+    <button id="clearBtn" class="link-btn">Clear this unit and start over</button>
+  </section>
 
-  <h2 class="section-title">Units <span id="unitCountLbl" class="meta"></span></h2>
+  <h2 class="section-title">Units scanned <span id="unitCountLbl" class="meta"></span></h2>
   <div id="itemSummary" class="item-summary"></div>
-  <div class="table-wrap"><table class="units"><tbody id="unitBody"></tbody></table></div>
+  <div class="table-wrap"><table class="units"><thead><tr><th>#</th><th>Item</th><th>VIN</th><th>Color</th><th></th></tr></thead><tbody id="unitBody"></tbody></table></div>
 
   <h2 class="section-title">BOL photos</h2>
   <div id="photoGrid" class="photo-grid"></div>
+  <div id="photoTools" class="tool-row mt">
+    <label class="btn btn-plain grow" for="bolPhoto">Add BOL page photo</label>
+    <input id="bolPhoto" type="file" accept="image/*" capture="environment" hidden>
+    <button id="editBtn" class="btn btn-plain grow">Edit BOL info</button>
+  </div>
 
   <div id="sendCard" class="card send-card">
     <h3>3. Finish and send</h3>
@@ -137,32 +148,6 @@
     <button id="delBtn" class="btn btn-danger grow">Delete load</button>
   </div>
 </main>
-
-<!-- ============ SCANNER: 3 steps per unit, camera stays open ============ -->
-<div id="guide" class="guide" hidden>
-  <div class="g-top">
-    <div class="g-count"><strong id="gCount">0</strong><span id="gExp"></span></div>
-    <button id="gDone" class="btn">Done scanning</button>
-  </div>
-  <div class="g-steps" id="gSteps">
-    <div class="g-step" data-s="item"><b>1</b><span>ITEM</span><em id="slItem">scan</em></div>
-    <div class="g-step" data-s="vin"><b>2</b><span>VIN</span><em id="slVin">scan</em></div>
-    <div class="g-step" data-s="color"><b>3</b><span>COLOR</span><em id="slColor">scan</em></div>
-  </div>
-  <div class="g-main">
-    <div class="g-prompt" id="gPrompt">Scan the ITEM</div>
-    <div class="g-help" id="gHelp"></div>
-    <div id="camReader" class="g-cam"></div>
-    <p id="scanMsg" class="scan-msg" role="status"></p>
-    <div id="pickBox" class="pick-box" hidden></div>
-    <div class="g-tools">
-      <button id="gType" class="btn btn-small">Type it instead</button>
-      <button id="gClear" class="btn btn-small">Start this unit over</button>
-      <button id="gCam" class="btn btn-small">Camera off (Bluetooth scanner)</button>
-    </div>
-    <input id="scanIn" class="g-in" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="go" aria-label="Scanner input" tabindex="-1">
-  </div>
-</div>
 
 <div id="viewer" class="viewer" hidden><img id="viewerImg" alt="Photo"><button id="viewerClose" class="btn">Close</button></div>
 <div id="busy" class="busy" hidden><div><span id="busyText">Working...</span><div class="bar"><i id="busyBar"></i></div></div></div>

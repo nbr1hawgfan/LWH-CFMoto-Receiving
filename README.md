@@ -1,4 +1,4 @@
-# LWH CFMoto Receiving (v1.0.1)
+# LWH CFMoto Receiving (v1.1.0)
 
 Temporary inbound receiving for a CFMoto site that has phone signal but no LWH network or WMS yet.
 Built from the camera scanner and BOL reader in LWH-Offline-Receiving, cut down to three scans per unit.
@@ -8,12 +8,13 @@ Data goes to a Google Sheet and Drive through Apps Script, not Supabase, so noth
 1. **New load: take a photo of the BOL.** The phone reads the BOL itself (no signal needed) and fills in shipper, PO,
    BOL no, order no, units on BOL, carrier, trailer, seal and ArcBest ref. Yellow = read from the photo, red = the
    two reads disagree (check the paper). Tap **Looks right: start scanning units**.
-2. **Scan units.** The scanner opens full screen and walks through **1 ITEM, 2 VIN, 3 COLOR** for every unit.
-   The unit saves itself after the third scan and the next one starts. Pointing at the whole unit label usually
-   catches the item and VIN together, so most units are *label, then color sheet*.
-   - The color must match the item number's color, the VIN must pass its check digit, and a VIN already scanned
-     on this load is blocked (on another load on this phone it asks first).
-   - Bluetooth / USB scanners work with the camera on or off. **Type it instead** for a label that won't scan.
+2. **Scan units.** Under the BOL info are three boxes: **1 Item, 2 VIN, 3 Color**. Scan into Item; if it checks out
+   the cursor jumps to VIN, then Color. When all three are good the unit saves as a row in the table below and the
+   cursor goes back to Item for the next unit. Like scanning into a spreadsheet.
+   - Item must be an item number, VIN must pass its check digit, Color must match the item. A bad scan turns the box
+     red and stays there for a rescan. A VIN already scanned on this load is blocked.
+   - Bluetooth / USB scanners scan straight into the boxes (with or without Enter). Phones without one: tap
+     **Use camera** and point at the barcode for the box that is red. You can also type and press Enter.
 3. **Finish load and send.** The phone builds the PDF and CSV and sends the load. With no signal it waits on the
    phone and sends by itself when signal comes back (the orange "to send" pill shows how many are waiting).
 
@@ -53,7 +54,7 @@ Leave it open on signal for a minute so the BOL reader (about 11 MB) downloads; 
 ## Files
 | File | What it does |
 |---|---|
-| `index.html`, `app.css`, `app.js` | the app: loads, 3-step scanner, send queue |
+| `index.html`, `app.css`, `app.js` | the app: loads, Item / VIN / Color entry boxes, send queue |
 | `scanner.js` | camera barcode reader (Android built-in reader, ZXing WebAssembly on iPhone) |
 | `bol.js` | BOL photo reader (Tesseract.js on the phone) and field parser for the CFMOTO Mexico and ArcBest/CWS BOLs |
 | `packet.js` | PDF load sheet with barcodes (jsPDF + JsBarcode) |

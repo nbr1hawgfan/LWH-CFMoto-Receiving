@@ -1,5 +1,5 @@
 /* Offline cache for CFMoto Receiving. Bump VERSION with every deploy (must match APP_VERSION in app.js). */
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const CACHE = 'cfm-rcv-' + VERSION;
 const OCR = 'cfm-rcv-ocr';            // BOL text reader (~11 MB): kept across versions, filled on first use
 const ASSETS = [

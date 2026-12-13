@@ -7,7 +7,7 @@
    Everything is kept on the phone (IndexedDB) until the Apps Script says it has it. */
 (function () {
   'use strict';
-  const APP_VERSION = '1.0.1';
+  const APP_VERSION = '1.1.0';
   const CFG = window.LWH_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -27,7 +27,7 @@
   let settings = {};
   try { settings = JSON.parse(localStorage.getItem(SKEY) || '{}'); } catch (e) { settings = {}; }
   if (!settings.device) settings.device = uid();
-  if (settings.cam == null) settings.cam = true;
+  if (settings.cam == null) settings.cam = false;
   const saveSettings = () => { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch (e) { /* full */ } };
   saveSettings();
 
@@ -107,11 +107,6 @@
       o.start(); o.stop(actx.currentTime + (ok ? 0.09 : warn ? 0.2 : 0.35));
     } catch (e) { /* no audio */ }
     if (navigator.vibrate) navigator.vibrate(ok ? 40 : warn ? [60, 40, 60] : [120, 60, 120]);
-  }
-  function flash(ok) {
-    const b = $('guide');
-    b.classList.remove('flash-ok', 'flash-err'); void b.offsetWidth;
-    b.classList.add(ok ? 'flash-ok' : 'flash-err');
   }
   function scanMsg(html, kind) { const m = $('scanMsg'); m.innerHTML = html; m.className = 'scan-msg' + (kind ? ' ' + kind : ''); }
 
@@ -318,7 +313,7 @@
     ocrRun++;
     await persist(L);
     openLoad(L);
-    if (isNew) openGuide();   // straight from the BOL into scanning
+    if (isNew) setTimeout(() => (settings.cam ? camStart() : goTo('item')), 100);   // straight from the BOL into scanning
   }
 
   // ---------- LOAD ----------
@@ -327,7 +322,10 @@
   let cur = emptyCur();
   let lastUnitId = null, lastUnitAt = 0;
 
-  function openLoad(L) { current = L; cur = emptyCur(); lastUnitId = null; renderLoad(); show('load'); }
+  function openLoad(L) {
+    current = L; cur = emptyCur(); lastUnitId = null; focusK = 'item'; clearAsk(); scanMsg('', '');
+    renderLoad(); show('load');
+  }
   function renderLoad() {
     const L = current; if (!L) return;
     $('lhPo').textContent = L.po || '-';
@@ -337,10 +335,12 @@
     $('lhCount').textContent = unitCount(L);
     $('lhExp').textContent = L.expected_pcs ? 'of ' + L.expected_pcs + ' units' : 'units';
     const lk = locked();
-    $('openTools').hidden = lk;
+    $('entry').hidden = lk;
+    $('photoTools').hidden = lk;
+    if (lk && camOn) camStop(true);
     $('sendCard').hidden = lk;
     $('reopenBtn').hidden = !lk;
-    renderStatus(); renderUnits(); renderPhotos(); renderChecklist();
+    renderStatus(); renderUnits(); renderPhotos(); renderChecklist(); renderEntry(true);
   }
   function renderStatus() {
     const L = current, s = L.sync || {}, box = $('statusBox');
@@ -357,14 +357,13 @@
   }
   function renderUnits() {
     const L = current, lk = locked();
-    $('unitCountLbl').textContent = '(' + unitCount(L) + (L.expected_pcs ? ' of ' + L.expected_pcs : '') + ')';
-    const rows = L.lines.slice().sort((a, b) => b.n - a.n);
+    $('unitCountLbl').textContent = '(' + unitCount(L) + (L.expected_pcs ? ' of ' + L.expected_pcs + ' on BOL' : '') + ')';
+    const rows = L.lines.slice().sort((a, b) => b.n - a.n);   // newest on top
     $('unitBody').innerHTML = rows.length ? rows.map((u) =>
-      '<tr class="' + (u.id === lastUnitId ? 'fresh' : '') + '"><td class="n">' + u.n + '</td><td><strong class="vin">' + esc(u.vin) + '</strong>' +
-      (L.bol_vins.length && !L.bol_vins.includes(u.vin) ? ' <span class="tag-bad">not on BOL</span>' : '') +
-      '<div class="sub">' + esc(u.item) + ' &middot; ' + esc(u.color) + ' &middot; ' + esc(fmtTime(u.scanned_at)) + '</div></td><td>' +
-      (lk ? '' : '<button class="del-btn" data-id="' + esc(u.id) + '">Remove</button>') + '</td></tr>').join('')
-      : '<tr><td class="meta">No units scanned yet.</td></tr>';
+      '<tr class="' + (u.id === lastUnitId ? 'fresh' : '') + '"><td class="n">' + u.n + '</td><td>' + esc(u.item) + '</td><td class="vin">' + esc(u.vin) +
+      (L.bol_vins.length && !L.bol_vins.includes(u.vin) ? ' <span class="tag-bad">not on BOL</span>' : '') + '</td><td>' + esc(u.color) + '</td><td>' +
+      (lk ? '' : '<button class="del-btn" data-id="' + esc(u.id) + '">X</button>') + '</td></tr>').join('')
+      : '<tr><td colspan="5" class="meta">No units scanned yet.</td></tr>';
     const by = {};
     L.lines.forEach((l) => { const k = l.item + ' ' + l.color; by[k] = (by[k] || 0) + 1; });
     $('itemSummary').innerHTML = Object.keys(by).sort().map((k) => '<span>' + esc(k) + ': <strong>' + by[k] + '</strong></span>').join('');
@@ -391,72 +390,47 @@
     $('closeBtn').disabled = c.some((x) => x.need && !x.ok);
   }
 
-  // ---------- scanner (full screen, 3 steps per unit) ----------
-  const STEP_TEXT = {
-    item: ['Scan the ITEM', 'PRODUCT NO barcode on the unit label (starts with U27 or Z27). Pointing at the whole label often catches the VIN too.'],
-    vin: ['Scan the VIN', 'VIN barcode on the unit label (17 characters, starts with LCE).'],
-    color: ['Scan the COLOR', 'From the color barcode sheet. It must match the item.']
-  };
-  let guideOn = false, camOn = false;
+  // ---------- unit entry: three boxes, like one spreadsheet row ----------
+  // Scan (or type + Enter) into ITEM. If it checks out the cursor jumps to VIN, then COLOR.
+  // When all three are good the unit saves as a row and the cursor goes back to ITEM.
+  const FIELDS = ['item', 'vin', 'color'];
+  const BOX = { item: 'eItem', vin: 'eVin', color: 'eColor' };
+  const NAME = { item: 'ITEM', vin: 'VIN', color: 'COLOR' };
+  let camOn = false, focusK = 'item';
   const seen = new Map();   // barcode -> last time the camera saw it, so a barcode still in view is not taken twice
-  const step = () => (!cur.item ? 'item' : !cur.vin ? 'vin' : !cur.color ? 'color' : 'item');
-  function renderGuide() {
-    if (!guideOn) return;
-    const s = step();
-    $('gPrompt').textContent = STEP_TEXT[s][0];
-    $('gHelp').textContent = STEP_TEXT[s][1];
-    document.querySelectorAll('#gSteps .g-step').forEach((el) => {
-      const k = el.dataset.s;
-      el.classList.toggle('done', !!cur[k]);
-      el.classList.toggle('now', k === s);
-    });
-    $('slItem').textContent = cur.item || (cur.vin || cur.color ? 'scan' : 'scan');
-    $('slVin').textContent = cur.vin || 'scan';
-    $('slColor').textContent = cur.color || (cur.item && colorOfItem(cur.item) ? 'expect ' + colorOfItem(cur.item) : 'scan');
-    $('gCount').textContent = unitCount(current);
-    $('gExp').textContent = current.expected_pcs ? ' of ' + current.expected_pcs + ' units' : ' units';
-  }
-  async function openGuide() {
+  const nextEmpty = () => FIELDS.find((k) => !cur[k]) || 'item';
+
+  function renderEntry(msgKeep) {
     if (!current || locked()) return;
-    guideOn = true; seen.clear();
-    $('guide').hidden = false;
-    document.body.classList.add('no-scroll');
-    renderGuide();
-    scanMsg(unitCount(current) ? 'Ready for the next unit.' : 'Ready. Point the camera at the unit label.', '');
-    if (settings.cam) await startCam(); else bluetoothMode();
+    $('nextNo').textContent = current.lines.reduce((m, x) => Math.max(m, x.n), 0) + 1;
+    FIELDS.forEach((k) => {
+      const el = $(BOX[k]);
+      if (document.activeElement !== el || cur[k]) el.value = cur[k] || '';
+      el.closest('.ebox').classList.toggle('ok', !!cur[k]);
+      el.closest('.ebox').classList.toggle('now', k === focusK);
+    });
+    const exp = cur.item ? colorOfItem(cur.item) : '';
+    $('eItemNote').textContent = cur.item && ITEMS.get(cur.item) ? ITEMS.get(cur.item).group : cur.item ? 'not on item list' : '';
+    $('eVinNote').textContent = cur.vin && current.bol_vins.length ? (current.bol_vins.includes(cur.vin) ? 'on BOL' : 'NOT on BOL list') : '';
+    $('eColorNote').textContent = !cur.color && exp ? 'should be ' + exp : '';
+    if (!msgKeep && !$('scanMsg').textContent) scanMsg('Scan the <strong>' + NAME[focusK] + '</strong>.', '');
   }
-  function closeGuide() {
-    if (camOn) { window.LWHScanner.stop(); camOn = false; }
-    guideOn = false;
-    $('guide').hidden = true;
-    document.body.classList.remove('no-scroll');
-    clearAsk();
-    if (current) renderLoad();
+  function goTo(k, noFocus) {
+    focusK = k;
+    renderEntry(true);
+    if (!noFocus && !camOn) { const el = $(BOX[k]); el.focus(); el.select && el.select(); }
   }
-  async function startCam() {
-    $('camReader').hidden = false;
-    $('gCam').textContent = 'Camera off (Bluetooth scanner)';
-    try { await window.LWHScanner.start($('camReader'), onFrame, { multi: true }); camOn = true; } catch (e) {
-      camOn = false;
-      scanMsg('Camera did not start: ' + esc(e && e.name === 'NotAllowedError' ? 'allow camera access for this site in the browser settings.' : (e.message || e)) + ' You can still use a Bluetooth scanner or type it.', 'err');
-    }
+  function boxFlash(k, ok) {
+    const b = $(BOX[k]).closest('.ebox');
+    b.classList.remove('flash-ok', 'flash-err'); void b.offsetWidth;
+    b.classList.add(ok ? 'flash-ok' : 'flash-err');
   }
-  function bluetoothMode() {
-    if (camOn) { window.LWHScanner.stop(); camOn = false; }
-    $('camReader').hidden = true;
-    $('gCam').textContent = 'Use the camera';
-    setTimeout(() => $('scanIn').focus(), 50);
-  }
-  // Everything the camera read in one frame. Item + VIN off the same label are taken in that order.
-  const ORDER = { item: 0, vin: 1, color: 2, badvin: 3, vehicle: 4, unknown: 5 };
-  function onFrame(texts) {
-    const now = Date.now(), fresh = [];
-    texts.forEach((t) => { const last = seen.get(t); seen.set(t, now); if (!last || now - last > 1500) fresh.push(t); });
-    if (!fresh.length || pending) return;
-    let list = fresh.map((t) => ({ t, c: classify(t) }));
-    if (list.length > 1) list = list.filter((x) => x.c.kind !== 'vehicle' && x.c.kind !== 'unknown');   // label noise
-    list.sort((a, b) => ORDER[a.c.kind] - ORDER[b.c.kind]);
-    list.forEach((x) => handleScan(x.t));
+  function bad(k, msg) { scanMsg(msg, 'err'); beep(false); boxFlash(k, false); $(BOX[k]).value = cur[k] || ''; if (!camOn) $(BOX[k]).select(); }
+  function accepted(k, msg, warn) {
+    beep(warn ? 'warn' : true); boxFlash(k, !warn);
+    if (cur.item && cur.vin && cur.color) return saveUnit(warn ? msg : '');
+    scanMsg(msg + ' Now scan the <strong>' + NAME[nextEmpty()] + '</strong>.', warn ? 'err' : 'ok');
+    goTo(nextEmpty());
   }
 
   // What is this barcode?
@@ -481,51 +455,52 @@
     $('pickBox').hidden = false;
   }
   function clearAsk() { pending = null; $('pickBox').hidden = true; $('pickBox').innerHTML = ''; }
-  function bad(msg) { scanMsg(msg, 'err'); beep(false); flash(false); }
-  function good(msg) { scanMsg(msg, ''); beep(true); flash(true); }
-  const nextHint = () => { const s = step(); return 'Next: <strong>' + (s === 'item' ? 'ITEM' : s === 'vin' ? 'VIN' : 'COLOR') + '</strong>.'; };
+  const what = (c) => c.kind === 'vin' ? 'a VIN' : c.kind === 'item' ? 'an item number' : c.kind === 'color' ? 'a color' : c.kind === 'vehicle' ? 'the Vehicle code barcode' : 'not a ' + 'match';
 
-  function handleScan(raw) {
+  // A value scanned or typed into box k
+  function enter(k, raw) {
     if (!current || locked()) return;
     clearAsk();
     const c = classify(raw);
     if (c.kind === 'empty') return;
-    if (c.kind === 'vehicle') return bad('That is the <strong>Vehicle code</strong> barcode. Scan <strong>PRODUCT NO</strong> for the item, or the <strong>VIN</strong>.');
-    if (c.kind === 'badvin') return bad('<strong>' + esc(c.v) + '</strong> looks like a VIN but one character misread (check digit fails). Scan the VIN again.');
-    if (c.kind === 'unknown') {
-      bad('Not sure what <strong>' + esc(c.v) + '</strong> is.');
-      ask('Where does <strong>' + esc(c.v) + '</strong> go?', [{ t: 'It is the item', v: 'item' }, { t: 'It is the color', v: 'color' }, { t: 'Ignore', v: '' }], (k) => {
-        if (k === 'item') applyItem(norm(c.v).replace(/\s+/g, ''), true);
-        else if (k === 'color') { const col = norm(c.v); if (!COLORS.includes(col)) COLORS.push(col); applyColor(col); }
+    if (k === 'item') {
+      if (c.kind !== 'item') return bad('item', '<strong>' + esc(c.v) + '</strong> is ' + what(c) + '. Scan the <strong>PRODUCT NO</strong> barcode (starts with U27 or Z27).');
+      if (cur.color && colorOfItem(c.v) && colorOfItem(c.v) !== cur.color) cur.color = '';
+      cur.item = c.v;
+      let note = '';
+      if (c.unlisted) note += ' Not on the CFMOTO item list: check the number.';
+      if (current.bol_items.length && !current.bol_items.includes(c.v)) note += ' Not the item on the BOL (' + esc(current.bol_items.join(', ')) + ').';
+      return accepted('item', 'Item <strong>' + esc(c.v) + '</strong> OK.' + note, !!note);
+    }
+    if (k === 'vin') {
+      if (c.kind === 'badvin') return bad('vin', '<strong>' + esc(c.v) + '</strong> did not read right (check digit fails). Scan the VIN again.');
+      if (c.kind !== 'vin') return bad('vin', '<strong>' + esc(c.v) + '</strong> is ' + what(c) + '. Scan the <strong>VIN</strong> barcode (17 characters).');
+      const p = vinProblem(c.v);
+      if (p && p.block) return bad('vin', esc(p.msg));
+      const take = () => {
+        cur.vin = c.v;
+        const off = current.bol_vins.length && !current.bol_vins.includes(c.v);
+        accepted('vin', 'VIN <strong>' + esc(c.v) + '</strong> OK.' + (off ? ' Not on the BOL VIN list: check the BOL.' : '') + (p ? ' ' + esc(p.msg) : ''), !!(off || p));
+      };
+      if (p) { bad('vin', esc(p.msg)); ask('Receive it on this load anyway?', [{ t: 'Receive anyway', v: 'y', primary: true }, { t: 'No', v: '' }], (x) => { if (x) take(); }); return; }
+      return take();
+    }
+    // color
+    let col = c.kind === 'color' ? c.v : '';
+    if (!col && c.kind === 'unknown') {
+      bad('color', '<strong>' + esc(c.v) + '</strong> is not a known color (' + COLORS.join(', ') + ').');
+      ask('Is <strong>' + esc(c.v) + '</strong> a new color?', [{ t: 'Yes, use it', v: 'y' }, { t: 'No', v: '' }], (x) => {
+        if (!x) return; const n = norm(c.v); if (!COLORS.includes(n)) COLORS.push(n); enter('color', n);
       });
       return;
     }
-    if (c.kind === 'item') return applyItem(c.v, c.unlisted);
-    if (c.kind === 'vin') return applyVin(c.v);
-    if (c.kind === 'color') return applyColor(c.v);
+    if (!col) return bad('color', '<strong>' + esc(c.v) + '</strong> is ' + what(c) + '. Scan the <strong>COLOR</strong> from the color sheet.');
+    const exp = cur.item ? colorOfItem(cur.item) : '';
+    if (exp && exp !== col) return bad('color', 'Item ' + esc(cur.item) + ' is <strong>' + esc(exp) + '</strong>, but <strong>' + esc(col) + '</strong> was scanned. Check the unit and the color sheet.');
+    cur.color = col;
+    accepted('color', 'Color <strong>' + esc(col) + '</strong> OK.');
   }
-  const justSaved = (ms) => lastUnitId && Date.now() - lastUnitAt < ms && current.lines.find((l) => l.id === lastUnitId);
-  const curEmpty = () => !cur.item && !cur.vin && !cur.color;
 
-  function applyItem(item, unlisted) {
-    const last = justSaved(2500);
-    if (curEmpty() && last && last.item === item && camOn) return;   // label of the unit just saved is still in view
-    if (cur.item && cur.item !== item && cur.vin) return bad('This unit already has item ' + esc(cur.item) + '. ' + nextHint() + ' Or tap Start this unit over.');
-    cur.item = item;
-    const exp = colorOfItem(item);
-    if (cur.color && exp && cur.color !== exp) {
-      const was = cur.color; cur.color = '';
-      renderGuide();
-      return bad('Item ' + esc(item) + ' is <strong>' + esc(exp) + '</strong> but <strong>' + esc(was) + '</strong> was scanned. Scan the color again.');
-    }
-    let note = '';
-    if (unlisted) note = ' <strong>Not on the CFMOTO item list</strong>: check the number.';
-    if (current.bol_items.length && !current.bol_items.includes(item)) note += ' Not the item on the BOL (' + esc(current.bol_items.join(', ')) + ').';
-    renderGuide();
-    if (trySave(note)) return;
-    scanMsg('Item <strong>' + esc(item) + '</strong>' + (ITEMS.get(item) ? ' (' + esc(ITEMS.get(item).desc) + ')' : '') + '.' + note + ' ' + nextHint(), note ? 'err' : '');
-    beep(note ? 'warn' : true); if (!note) flash(true);
-  }
   function vinProblem(vin) {
     const here = current.lines.find((l) => l.vin === vin);
     if (here) return { block: true, msg: 'Already scanned: VIN ' + vin + ' is unit #' + here.n + ' on this load.' };
@@ -536,46 +511,9 @@
     }
     return null;
   }
-  function applyVin(vin, force) {
-    const last = justSaved(20000);
-    if (curEmpty() && last && last.vin === vin) return;   // the label just scanned is still in view
-    if (!force) {
-      const p = vinProblem(vin);
-      if (p && p.block) return bad(esc(p.msg));
-      if (p) {
-        bad(esc(p.msg));
-        ask('Receive it on this load anyway?', [{ t: 'Receive anyway', v: 'y', primary: true }, { t: 'No', v: '' }], (k) => { if (k) applyVin(vin, true); });
-        return;
-      }
-    }
-    if (cur.vin && cur.vin !== vin) return bad('This unit already has VIN ' + esc(cur.vin) + '. ' + nextHint() + ' Or tap Start this unit over.');
-    cur.vin = vin;
-    const note = current.bol_vins.length && !current.bol_vins.includes(vin) ? ' <strong>Not on the BOL VIN list.</strong> Check the BOL.' : '';
-    renderGuide();
-    if (trySave(note)) return;
-    scanMsg('VIN <strong>' + esc(vin) + '</strong>.' + note + ' ' + nextHint(), note ? 'err' : '');
-    beep(note ? 'warn' : true); if (!note) flash(true);
-  }
-  function applyColor(col) {
-    const last = justSaved(3 * 60000);
-    if (curEmpty() && last) {   // color scanned again right after a unit saved: confirm or fix that unit
-      if (last.color === col) { scanMsg('Color <strong>' + esc(col) + '</strong> matches unit #' + last.n + '. Scan the next unit.', 'ok'); beep(true); return; }
-      bad('Unit #' + last.n + ' was saved as <strong>' + esc(last.color) + '</strong>, you scanned <strong>' + esc(col) + '</strong>.');
-      ask('Change unit #' + last.n + ' to ' + esc(col) + '?', [{ t: 'Change it', v: 'y' }, { t: 'Keep ' + last.color, v: '' }], async (k) => {
-        if (!k) return; last.color = col; await persist(current); scanMsg('Unit #' + last.n + ' color changed to ' + esc(col) + '.', 'ok');
-      });
-      return;
-    }
-    const exp = cur.item ? colorOfItem(cur.item) : '';
-    if (exp && exp !== col) return bad('Item ' + esc(cur.item) + ' is <strong>' + esc(exp) + '</strong>, but <strong>' + esc(col) + '</strong> was scanned. Check the unit and the color sheet.');
-    cur.color = col;
-    renderGuide();
-    if (trySave()) return;
-    good('Color <strong>' + esc(col) + '</strong>. ' + nextHint());
-  }
-  function trySave(note) { if (cur.item && cur.vin && cur.color) { saveUnit(note); return true; } return false; }
   async function saveUnit(note) {
     const L = current;
+    if (!cur.item || !cur.vin || !cur.color) return;
     const u = {
       id: uid(), n: L.lines.reduce((m, x) => Math.max(m, x.n), 0) + 1,
       item: cur.item, item_desc: ITEMS.get(cur.item) ? ITEMS.get(cur.item).desc : '', vin: cur.vin, color: cur.color, qty: 1, lot: L.lot,
@@ -585,17 +523,52 @@
     lastUnitId = u.id; lastUnitAt = Date.now();
     cur = emptyCur();
     await persist(L);
-    renderGuide();
     const n = unitCount(L);
-    const over = L.expected_pcs && n > +L.expected_pcs ? ' <strong>More than the BOL shows (' + esc(L.expected_pcs) + ').</strong>' : '';
-    const done = L.expected_pcs && n === +L.expected_pcs ? ' That is all ' + n + ' on the BOL. Tap Done scanning.' : '';
-    scanMsg('Saved #' + u.n + ': ' + esc(u.item) + ' | ' + esc(u.vin) + ' | ' + esc(u.color) + '.' + (note || '') + over + done + (done || over ? '' : ' Scan the next unit.'), over || note ? 'err' : 'ok');
-    beep(over || note ? 'warn' : true); flash(!(over || note));
+    const over = L.expected_pcs && n > +L.expected_pcs ? ' More than the BOL shows (' + esc(L.expected_pcs) + ').' : '';
+    const done = L.expected_pcs && n === +L.expected_pcs ? ' That is all ' + n + ' on the BOL. Scroll down and tap Finish.' : '';
+    renderLoad();
+    scanMsg('<strong>Unit #' + u.n + ' saved.</strong> ' + (note ? note + ' ' : '') + over + (done || (over ? '' : ' Scan the next ITEM.')), over || note ? 'err' : 'ok');
+    beep(over ? 'warn' : true);
+    goTo('item');
   }
-  function typeIt() {
-    const s = step();
-    const v = prompt('Type the ' + (s === 'item' ? 'ITEM number' : s === 'vin' ? 'VIN (17 characters)' : 'COLOR (for example NEBULA BLACK)') + ':');
-    if (v && v.trim()) handleScan(v.trim());
+
+  // ---------- camera (optional; Bluetooth scanners just type into the boxes) ----------
+  async function camStart() {
+    $('camReader').hidden = false;
+    $('camBtn').textContent = 'Camera off';
+    try { await window.LWHScanner.start($('camReader'), onFrame, { multi: true }); camOn = true; document.activeElement && document.activeElement.blur(); } catch (e) {
+      camOn = false; $('camReader').hidden = true; $('camBtn').textContent = 'Use camera';
+      scanMsg('Camera did not start: ' + esc(e && e.name === 'NotAllowedError' ? 'allow camera access for this site in the browser settings.' : (e.message || e)), 'err');
+    }
+    settings.cam = camOn; saveSettings();
+  }
+  function camStop(keepSetting) {
+    if (camOn) window.LWHScanner.stop();
+    camOn = false; $('camReader').hidden = true; $('camBtn').textContent = 'Use camera';
+    if (!keepSetting) { settings.cam = false; saveSettings(); }
+  }
+  // Barcodes the camera read in one frame. It fills the box it is on; an item + VIN off the same label fill both.
+  function onFrame(texts) {
+    if (pending) return;
+    const now = Date.now(), fresh = [];
+    texts.forEach((t) => { const last = seen.get(t); seen.set(t, now); if (!last || now - last > 2500) fresh.push(t); });
+    if (!fresh.length) return;
+    const list = fresh.map((t) => ({ t, c: classify(t) }));
+    for (const k of FIELDS) {
+      if (k !== focusK) continue;
+      const want = k === 'vin' ? ['vin', 'badvin'] : [k];
+      const hit = list.find((x) => want.includes(x.c.kind));
+      if (hit) {
+        const justSaved = lastUnitId && Date.now() - lastUnitAt < 4000 && current.lines.find((l) => l.id === lastUnitId);
+        if (justSaved && justSaved[k] === hit.c.v && !cur.item) return;   // label of the unit just saved is still in view
+        enter(k, hit.t);
+        if (focusK !== k && focusK !== 'item') { const more = list.find((x) => x.c.kind === focusK); if (more) enter(focusK, more.t); }
+        return;
+      }
+    }
+    // nothing for the box it is on: say what it saw, once
+    const x = list.find((y) => y.c.kind !== 'vehicle');
+    if (x) scanMsg('Camera sees ' + what(x.c) + ' (<strong>' + esc(x.c.v) + '</strong>). Point it at the <strong>' + NAME[focusK] + '</strong>.', 'err');
   }
 
   // ---------- finish / send ----------
@@ -704,7 +677,7 @@
   }
 
   // ---------- events ----------
-  $('backBtn').addEventListener('click', () => { ocrRun++; renderHome(); });
+  $('backBtn').addEventListener('click', () => { ocrRun++; camStop(true); renderHome(); });
   $('siBtn').addEventListener('click', signIn);
   $('siCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') signIn(); });
   $('whoChange').addEventListener('click', () => {
@@ -715,16 +688,13 @@
   $('newPhoto').addEventListener('change', (e) => newFromPhoto(e.target));
   $('newManual').addEventListener('click', () => openForm(newLoad(), false));
   $('loadList').addEventListener('click', (e) => { const b = e.target.closest('.load-item'); if (b) { const L = loads.find((x) => x.id === b.dataset.id); if (L) openLoad(L); } });
-  $('setCam').checked = !!settings.cam;
-  $('setCam').addEventListener('change', (e) => { settings.cam = e.target.checked; saveSettings(); });
 
   $('loadForm').addEventListener('submit', submitForm);
   $('formCancel').addEventListener('click', () => { ocrRun++; if (editing && current) openLoad(current); else renderHome(); });
   $('ocrImg').addEventListener('click', () => viewPhoto($('ocrImg').src));
   ['fPo', 'fBol', 'fOrder', 'fExpected', 'fCarrier', 'fTrailer', 'fSeal', 'fArc', 'fShipper'].forEach((id) => $(id).addEventListener('input', () => $(id).classList.remove('ocr-filled', 'ocr-conflict')));
 
-  $('scanBtn').addEventListener('click', openGuide);
-  $('editBtn').addEventListener('click', () => openForm(current, true));
+  $('editBtn').addEventListener('click', () => { camStop(true); openForm(current, true); });
   $('bolPhoto').addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0]; e.target.value = '';
     if (!file || !current) return;
@@ -765,24 +735,35 @@
     download(url, fileBase(current) + '.csv'); setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
 
-  // scanner screen
-  $('gDone').addEventListener('click', () => {
-    if (!curEmpty() && !confirm('This unit is not finished (' + [cur.item, cur.vin, cur.color].filter(Boolean).join(', ') + '). Stop anyway? It will not be saved.')) return;
-    cur = emptyCur(); closeGuide();
+  // unit entry boxes
+  FIELDS.forEach((k) => {
+    const el = $(BOX[k]);
+    let t0 = 0, fast = true, idle = null;
+    el.addEventListener('focus', () => { focusK = k; renderEntry(true); });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Tab') { if (el.value.trim()) { e.preventDefault(); clearTimeout(idle); const v = el.value; enter(k, v); } }
+    });
+    // Scanners that send no Enter: characters arrive very fast, then stop. Take the value when it goes quiet.
+    el.addEventListener('input', () => {
+      const now = Date.now();
+      if (el.value.length <= 1) { t0 = now; fast = true; } else if (now - t0 > el.value.length * 45) fast = false;
+      clearTimeout(idle);
+      if (fast && el.value.length >= 6) idle = setTimeout(() => { if (el.value.trim()) enter(k, el.value); }, 300);
+    });
   });
-  $('gType').addEventListener('click', typeIt);
-  $('gClear').addEventListener('click', () => { cur = emptyCur(); clearAsk(); renderGuide(); scanMsg('Unit cleared. Scan the ITEM.', ''); });
-  $('gCam').addEventListener('click', () => { if (camOn) bluetoothMode(); else startCam(); });
+  $('camBtn').addEventListener('click', () => { if (camOn) { camStop(); goTo(focusK); } else camStart(); });
+  $('clearBtn').addEventListener('click', () => { cur = emptyCur(); clearAsk(); scanMsg('Cleared. Scan the <strong>ITEM</strong>.', ''); goTo('item'); });
   $('pickBox').addEventListener('click', (e) => { const b = e.target.closest('[data-pick]'); if (!b || !pending) return; const fn = pending; clearAsk(); fn(b.dataset.pick); });
-  $('scanIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const v = e.target.value; e.target.value = ''; handleScan(v); } });
-  // Bluetooth / USB scanners type fast and end with Enter. Catch them even when nothing has focus (camera on).
+  // A scanner typing while nothing has focus (camera on, or after a tap elsewhere) still lands in the right box
   let kb = '', kbAt = 0;
   document.addEventListener('keydown', (e) => {
-    if (!guideOn || document.activeElement === $('scanIn')) return;
+    if (!current || locked() || views.load.hidden) return;
+    const a = document.activeElement;
+    if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
     const now = Date.now();
     if (now - kbAt > 80) kb = '';
     kbAt = now;
-    if (e.key === 'Enter') { if (kb.length >= 3) { e.preventDefault(); handleScan(kb); } kb = ''; return; }
+    if (e.key === 'Enter') { if (kb.length >= 3) { e.preventDefault(); enter(focusK, kb); } kb = ''; return; }
     if (e.key.length === 1) kb += e.key;
   });
   $('viewerClose').addEventListener('click', () => { $('viewer').hidden = true; });
@@ -821,5 +802,5 @@
   }
   start();
 
-  window.__rcv = { classify, handleScan, get current() { return current; }, get cur() { return cur; }, syncAll, settings };
+  window.__rcv = { classify, enter, get current() { return current; }, get cur() { return cur; }, syncAll, settings };
 })();
