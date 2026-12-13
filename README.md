@@ -1,4 +1,4 @@
-# LWH CFMoto Receiving (v1.1.0)
+# LWH CFMoto Receiving (v1.2.0)
 
 Temporary inbound receiving for a CFMoto site that has phone signal but no LWH network or WMS yet.
 Built from the camera scanner and BOL reader in LWH-Offline-Receiving, cut down to three scans per unit.
@@ -13,8 +13,10 @@ Data goes to a Google Sheet and Drive through Apps Script, not Supabase, so noth
    cursor goes back to Item for the next unit. Like scanning into a spreadsheet.
    - Item must be an item number, VIN must pass its check digit, Color must match the item. A bad scan turns the box
      red and stays there for a rescan. A VIN already scanned on this load is blocked.
-   - Bluetooth / USB scanners scan straight into the boxes (with or without Enter). Phones without one: tap
-     **Use camera** and point at the barcode for the box that is red. You can also type and press Enter.
+   - Bluetooth / USB / Android tethered scanners: just scan. It lands in the red box, no need to tap into it.
+   - No scanner: tap **Camera** beside the box. The camera opens for that one box, reads it, closes, and the next box
+     turns red. On the Item box, a VIN on the same label fills the VIN box too. You can also tap a box and type.
+   - The scanning page drops the big header so the three boxes fit at the top of a small iPhone.
 3. **Finish load and send.** The phone builds the PDF and CSV and sends the load. With no signal it waits on the
    phone and sends by itself when signal comes back (the orange "to send" pill shows how many are waiting).
 

@@ -96,27 +96,26 @@
 
 <!-- ============ LOAD ============ -->
 <main id="viewLoad" class="view" hidden>
-  <div class="load-head">
-    <div class="lh-grid">
-      <div><span class="lbl">PO</span><strong id="lhPo"></strong></div>
-      <div><span class="lbl">BOL</span><strong id="lhBol"></strong></div>
-      <div><span class="lbl">Trailer</span><strong id="lhTrailer"></strong></div>
-      <div><span class="lbl">Carrier</span><strong id="lhCarrier"></strong></div>
-    </div>
-    <div class="stat"><strong id="lhCount">0</strong><span id="lhExp">units</span></div>
-  </div>
   <div id="statusBox"></div>
 
+  <div id="slim" class="slim">
+    <button id="slimBack" class="slim-back" aria-label="Back to loads">&lsaquo;</button>
+    <div class="slim-po"><span id="slimPo"></span><em id="slimSub"></em></div>
+    <div class="slim-count"><strong id="slimCount">0</strong><span id="slimExp"></span></div>
+  </div>
+
   <section id="entry" class="entry">
-    <div class="entry-head">
-      <h2>Scan unit <span id="nextNo">1</span></h2>
-      <button id="camBtn" class="btn btn-small">Use camera</button>
+    <div class="erow" data-k="item">
+      <label class="ebox"><span>1. Item</span><input id="eItem" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="next" placeholder="Scan item"><em id="eItemNote"></em></label>
+      <button class="ecam" data-cam="item" aria-label="Camera: scan the item"><i></i>Camera</button>
     </div>
-    <div id="camReader" class="entry-cam" hidden></div>
-    <div class="entry-row">
-      <label class="ebox" data-k="item"><span>1. Item</span><input id="eItem" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="next" placeholder="Scan item"><em id="eItemNote"></em></label>
-      <label class="ebox" data-k="vin"><span>2. VIN</span><input id="eVin" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="next" placeholder="Scan VIN"><em id="eVinNote"></em></label>
-      <label class="ebox" data-k="color"><span>3. Color</span><input id="eColor" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="done" placeholder="Scan color"><em id="eColorNote"></em></label>
+    <div class="erow" data-k="vin">
+      <label class="ebox"><span>2. VIN</span><input id="eVin" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="next" placeholder="Scan VIN"><em id="eVinNote"></em></label>
+      <button class="ecam" data-cam="vin" aria-label="Camera: scan the VIN"><i></i>Camera</button>
+    </div>
+    <div class="erow" data-k="color">
+      <label class="ebox"><span>3. Color</span><input id="eColor" autocomplete="off" spellcheck="false" autocapitalize="characters" enterkeyhint="done" placeholder="Scan color"><em id="eColorNote"></em></label>
+      <button class="ecam" data-cam="color" aria-label="Camera: scan the color"><i></i>Camera</button>
     </div>
     <p id="scanMsg" class="scan-msg" role="status"></p>
     <div id="pickBox" class="pick-box" hidden></div>
@@ -125,8 +124,9 @@
 
   <h2 class="section-title">Units scanned <span id="unitCountLbl" class="meta"></span></h2>
   <div id="itemSummary" class="item-summary"></div>
-  <div class="table-wrap"><table class="units"><thead><tr><th>#</th><th>Item</th><th>VIN</th><th>Color</th><th></th></tr></thead><tbody id="unitBody"></tbody></table></div>
+  <div class="table-wrap"><table class="units"><thead><tr><th>#</th><th>Item</th><th>VIN</th><th class="col-color">Color</th><th></th></tr></thead><tbody id="unitBody"></tbody></table></div>
 
+  <div class="bol-facts" id="bolFacts"></div>
   <h2 class="section-title">BOL photos</h2>
   <div id="photoGrid" class="photo-grid"></div>
   <div id="photoTools" class="tool-row mt">
@@ -148,6 +148,14 @@
     <button id="delBtn" class="btn btn-danger grow">Delete load</button>
   </div>
 </main>
+
+<!-- camera for one box at a time -->
+<div id="camSheet" class="cam-sheet" hidden>
+  <div class="cs-top"><div class="cs-title">Scanning into <strong id="csField">ITEM</strong></div><button id="csCancel" class="btn btn-small">Close</button></div>
+  <div id="camReader" class="cs-cam"></div>
+  <p id="camMsg" class="scan-msg cs-msg"></p>
+  <div class="cs-tip" id="csTip"></div>
+</div>
 
 <div id="viewer" class="viewer" hidden><img id="viewerImg" alt="Photo"><button id="viewerClose" class="btn">Close</button></div>
 <div id="busy" class="busy" hidden><div><span id="busyText">Working...</span><div class="bar"><i id="busyBar"></i></div></div></div>
