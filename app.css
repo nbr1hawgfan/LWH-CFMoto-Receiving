@@ -178,6 +178,31 @@ body.scan-page #viewLoad { padding-top: 0; }
 .erow.now.ok { border-color: var(--hi); }
 .entry .scan-msg { margin: 8px 0 4px; font-size: 17px; padding: 10px 12px; }
 
+/* Load photos: one big button per photo type, like the dock board */
+.ph-shoot { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.ph-shot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 92px; padding: 8px 4px;
+  background: var(--white); border: 3px solid var(--slate); cursor: pointer; text-align: center; }
+.ph-shot b { font-size: 16px; }
+.ph-shot em { font-style: normal; font-size: 13px; color: var(--muted); }
+.ph-shot.done { background: var(--ok-tint); border-color: var(--ok); }
+.ph-shot.done em { color: var(--ok); font-weight: 700; }
+.ph-shot.dmg { border-color: var(--bad); }
+.ph-shot.dmg b { color: var(--bad); }
+.cam-ic { display: block; width: 32px; height: 22px; border: 3px solid currentColor; border-radius: 4px; position: relative; color: var(--slate); }
+.cam-ic::after { content: ""; position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; border: 3px solid currentColor; border-radius: 50%; transform: translate(-50%, -50%); }
+.ph-status { margin: 8px 0; line-height: 1.4; }
+.err-t { color: var(--bad); }
+.photo .ph-st { position: absolute; left: 0; bottom: 0; font-size: 12px; font-weight: 800; padding: 2px 6px; background: #ffd34d; color: #111; }
+.photo .ph-st.ok { background: var(--ok); color: #fff; }
+.photo .ph-st.bad { background: var(--bad); color: #fff; }
+.photo .ph-note { position: absolute; right: 0; bottom: 0; max-width: 70%; font-size: 11px; background: rgba(0,0,0,.7); color: #fff; padding: 2px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.photo.dmg { border-color: var(--bad); }
+.row-btns { white-space: nowrap; }
+.dmg-btn { border: 2px solid var(--slate); background: var(--white); font-weight: 800; padding: 6px 8px; margin-right: 4px; cursor: pointer; font-size: 14px; }
+.dmg-btn.on { background: var(--bad); border-color: var(--bad); color: #fff; }
+.dmg-note { color: var(--bad); font-weight: 800; font-size: 13px; white-space: normal; }
+.appt-note { display: block; font-style: normal; font-size: 14px; color: var(--muted); margin-top: 4px; }
+
 /* Camera sheet: full screen while it reads one box, then it closes */
 .cam-sheet { position: fixed; inset: 0; z-index: 75; background: #000; color: #fff; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
 .cs-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; background: var(--slate); border-bottom: 5px solid var(--hi); }
@@ -231,6 +256,10 @@ body.scan-page #viewLoad { padding-top: 0; }
   .units td, .units th { padding: 7px 4px; font-size: 13px; }
   .units .vin { font-size: 14px; letter-spacing: 0; }
   .units .col-color { display: none; }
+  .ph-shoot { grid-template-columns: repeat(2, 1fr); }
+  .dmg-btn, .del-btn { padding: 4px 6px; font-size: 12px; margin: 0; width: 42px; }
+  .row-btns { display: flex; flex-direction: column; gap: 4px; }
+  .units td.vin { white-space: normal; word-break: break-all; }
   .sm-color { display: block; }
   .del-btn { padding: 4px 7px; font-size: 13px; }
 }

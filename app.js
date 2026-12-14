@@ -7,7 +7,7 @@
    Everything is kept on the phone (IndexedDB) until the Apps Script says it has it. */
 (function () {
   'use strict';
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.4.0';
   const CFG = window.LWH_CONFIG;
   const $ = (id) => document.getElementById(id);
 
@@ -138,7 +138,7 @@
 
   // ---------- who is receiving ----------
   function renderWho() {
-    const ok = !!settings.name;
+    const ok = signedIn();
     $('signCard').hidden = ok;
     $('whoBar').hidden = !ok;
     $('homeActions').hidden = !ok;
@@ -147,21 +147,49 @@
   }
   async function signIn() {
     const name = $('siName').value.trim().replace(/\s+/g, ' ');
-    const code = $('siCode').value.trim();
-    if (name.split(' ').length < 2) { $('siMsg').textContent = 'Type your first and last name.'; return; }
-    if (!code) { $('siMsg').textContent = 'Type the crew code.'; return; }
+    const pin = $('siCode').value.trim();
+    if (!name || !pin) { $('siMsg').textContent = 'Type your dock board name and PIN.'; return; }
     $('siMsg').textContent = '';
-    if (navigator.onLine && apiReady()) {
-      $('siBtn').disabled = true; $('siBtn').textContent = 'Checking...';
-      try {
-        const r = await api({ action: 'ping', code, name, device: settings.device }, 15000);
-        if (!r.ok && r.badCode) { $('siMsg').textContent = 'That crew code is not right. Ask the LWH manager.'; return; }
-      } catch (e) { /* no signal or slow: check it when the first load sends */ }
-      finally { $('siBtn').disabled = false; $('siBtn').textContent = 'Start'; }
-    }
-    settings.name = name; settings.code = code; saveSettings();
-    renderWho();
+    if (!navigator.onLine) { $('siMsg').textContent = 'Signing in needs signal. Move to where the phone has signal and try again.'; return; }
+    $('siBtn').disabled = true; $('siBtn').textContent = 'Signing in...';
+    try {
+      const r = await window.Dock.login(name, pin);
+      if (!r || !r.ok) { $('siMsg').textContent = (r && r.message) || 'Name or PIN is not right.'; return; }
+      settings.name = r.name; settings.token = r.token; settings.role = r.role; settings.code = '';
+      saveSettings();
+      $('siCode').value = '';
+      if (r.role !== 'admin') alert('Signed in as ' + r.name + ' (view only). You can receive units, but load photos and walk-in bookings need an admin dock board login.');
+      renderWho();
+      refreshBoard(true);
+    } catch (e) { $('siMsg').textContent = e.message || String(e); }
+    finally { $('siBtn').disabled = false; $('siBtn').textContent = 'Sign in'; }
   }
+  const signedIn = () => !!(settings.name && settings.token);
+
+  // ---------- dock board appointments (kept on the phone so matching works with no signal) ----------
+  const BKEY = 'cfmrcv-board';
+  let board = { appts: [] };
+  try { board = JSON.parse(localStorage.getItem(BKEY) || '{"appts":[]}'); } catch (e) { board = { appts: [] }; }
+  let boardBusy = false;
+  async function refreshBoard(force) {
+    if (!signedIn() || !navigator.onLine || boardBusy) return;
+    if (!force && board.at && Date.now() - Date.parse(board.at) < 4 * 60000) return;
+    boardBusy = true;
+    try {
+      const r = await window.Dock.board(settings.token);
+      if (r && r.ok) { board = r; try { localStorage.setItem(BKEY, JSON.stringify(r)); } catch (e) { /* full */ } }
+      else if (r && r.error === 'signed_out') signedOut();
+    } catch (e) { /* no signal: keep the copy we have */ }
+    finally { boardBusy = false; }
+    if (!views.form.hidden && draft) fillApptSelect();
+  }
+  function signedOut() {
+    settings.token = ''; saveSettings();
+    if (!views.home.hidden) renderWho();
+    alert('Your dock board sign-in ran out. Sign in again on the home screen. Nothing on this phone is lost.');
+    renderHome();
+  }
+  const apptLabel = (a) => a.local_time.replace(/^0/, '') + (a.local_date !== window.Dock.ctDate() ? ' (' + a.local_date.slice(5) + ')' : '') + ' | ' + a.conf_no + ' | ' + a.ref_no + (a.trailer_no ? ' | Trl ' + a.trailer_no : '') + ' | ' + a.carrier + (a.status !== 'BOOKED' ? ' | ' + a.status.replace('_', ' ') : '');
 
   // ---------- HOME ----------
   function syncState(L) {
@@ -227,6 +255,102 @@
     return cleaning;
   }
 
+  // ---------- load photos -> dock board (Supabase, same as the dock board's own photos) ----------
+  // Taken photos are kept on the phone and upload one at a time to the load's dock board appointment as soon as there is
+  // signal and an appointment. A load with no appointment uploads after it is finished (booked as a walk-in then).
+  // Once a photo is on the dock board only its thumbnail stays on the phone.
+  const KIND_NAME = { seal: 'Seal', open: 'Trailer open', load: 'Product', damage: 'Damage', paperwork: 'BOL', other: 'Other' };
+  const isAdmin = () => settings.role === 'admin';
+  function stampFor(L, kind) {
+    const t = new Date().toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'numeric', day: 'numeric', year: '2-digit', hour: 'numeric', minute: '2-digit' });
+    return ['LWH', L.appt && L.appt.conf_no, 'IN', L.carrier, 'PO/BOL ' + (L.po || L.bol_no), L.trailer && 'TRL ' + L.trailer, L.seal && 'SEAL ' + L.seal, KIND_NAME[kind] || kind, t]
+      .filter(Boolean).join(' · ');
+  }
+  async function addDockPhoto(L, kind, file, note) {
+    try {
+      const s = await window.Dock.shrink(file, stampFor(L, kind));
+      L.dock_photos = L.dock_photos || [];
+      L.dock_photos.push({ id: uid(), kind, note: note || '', data: s.data, thumb: s.thumb, w: s.w, h: s.h, taken_at: new Date().toISOString(), taken_by: settings.name });
+      await persist(L);
+      if (current === L) renderDockPhotos();
+      pumpPhotos(L);
+    } catch (e) { alert('That photo could not be saved: ' + (e.message || e)); }
+  }
+  // BOL pages go to the dock board too (as "BOL / paperwork"), using the cleaned page
+  async function queueBolPages(L) {
+    await cleanPhotos(L);
+    let added = false;
+    for (const p of L.photos) {
+      if (p.dock_q) continue;
+      const src = (p.clean && p.use !== 'orig' ? p.clean : p).dataUrl;
+      const s = await window.Dock.shrink(src, stampFor(L, 'paperwork'));
+      L.dock_photos = L.dock_photos || [];
+      L.dock_photos.push({ id: uid(), kind: 'paperwork', note: 'BOL page ' + (L.photos.indexOf(p) + 1), data: s.data, thumb: s.thumb, w: s.w, h: s.h, taken_at: p.taken_at || new Date().toISOString(), taken_by: settings.name, bol_id: p.id });
+      p.dock_q = true; added = true;
+    }
+    if (added) await persist(L);
+  }
+  const pumping = new Set();
+  async function pumpPhotos(L) {
+    if (pumping.has(L.id) || !navigator.onLine || !signedIn() || !isAdmin() || !(L.appt && L.appt.id)) return;
+    pumping.add(L.id);
+    try {
+      for (;;) {
+        const ph = (L.dock_photos || []).find((x) => !x.remote_id && x.data && !x.fatal);
+        if (!ph) break;
+        let r;
+        try { r = await window.Dock.uploadPhoto(settings.token, L.appt.id, ph); } catch (e) { ph.err = e.message; break; }
+        if (r && r.ok) { ph.remote_id = r.photo && r.photo.id || true; ph.data = null; ph.err = ''; }
+        else if (r && r.error === 'signed_out') { ph.err = 'Signed out'; signedOut(); break; }
+        else { ph.err = (r && r.message) || 'Not saved.'; if (/could not be read|already has|View-only/i.test(ph.err)) ph.fatal = true; else break; }
+        await persist(L);
+        if (current === L && !views.load.hidden) renderDockPhotos();
+      }
+    } finally {
+      pumping.delete(L.id);
+      await persist(L).catch(() => {});
+      if (current === L && !views.load.hidden) renderDockPhotos();
+    }
+  }
+  function renderDockPhotos() {
+    const L = current; if (!L) return;
+    const list = L.dock_photos || [];
+    const shots = list.filter((p) => p.kind !== 'paperwork');
+    const cnt = (k) => list.filter((p) => p.kind === k).length;
+    document.querySelectorAll('#phShoot [data-ck]').forEach((el) => {
+      const k = el.dataset.ck, n = cnt(k);
+      el.textContent = n ? n + ' taken' : (['seal', 'open', 'load'].includes(k) ? 'needed' : '');
+      el.closest('.ph-shot').classList.toggle('done', !!n);
+    });
+    const need = ['seal', 'open', 'load'].filter((k) => !cnt(k));
+    $('phCount').textContent = '(' + shots.length + (need.length ? ', still need ' + need.map((k) => KIND_NAME[k]).join(', ') : '') + ')';
+    const waiting = list.filter((p) => !p.remote_id && !p.fatal).length, saved = list.filter((p) => p.remote_id).length;
+    const why = !signedIn() ? 'Sign in to save photos to the dock board.' : !isAdmin() ? 'View-only login: photos stay on this phone. An admin dock board login is needed to save them.'
+      : !(L.appt && L.appt.id) ? (CFG.dock.bookWalkIns ? 'No appointment yet: photos save to the dock board when the load is finished (booked as a walk-in).' : 'Pick the dock board appointment (Edit BOL info) to save photos.')
+      : !navigator.onLine ? 'No signal: photos save to the dock board when signal comes back.' : '';
+    const err = list.find((p) => p.err && !p.remote_id);
+    $('phStatus').innerHTML = (L.appt && L.appt.conf_no ? 'Dock board appointment <strong>' + esc(L.appt.conf_no) + '</strong>. ' : '') +
+      (saved ? saved + ' on the dock board. ' : '') + (waiting ? waiting + ' waiting to save. ' : '') + esc(why) + (err && !why ? ' <span class="err-t">Last try: ' + esc(err.err) + '</span>' : '');
+    $('dockGrid').innerHTML = list.map((p, i) => '<div class="photo' + (p.kind === 'damage' ? ' dmg' : '') + '"><img src="' + p.thumb + '" data-dview="' + i + '" alt="' + esc(KIND_NAME[p.kind]) + ' photo"><span class="ph-tag">' + esc(KIND_NAME[p.kind] || p.kind) + '</span>' +
+      '<span class="ph-st ' + (p.remote_id ? 'ok' : p.fatal ? 'bad' : '') + '">' + (p.remote_id ? 'Saved' : p.fatal ? 'Not saved' : 'Waiting') + '</span>' +
+      (p.note ? '<span class="ph-note">' + esc(p.note) + '</span>' : '') + (!p.remote_id ? '<button class="ph-del" data-ddel="' + esc(p.id) + '">X</button>' : '') + '</div>').join('');
+  }
+
+  // ---------- damage on a unit ----------
+  let dmgFor = null;
+  async function markDamage(u) {
+    if (u.damaged) {
+      if (!confirm('Unit #' + u.n + ' is marked damaged (' + (u.damage_note || 'no note') + '). Clear the damage mark?')) return;
+      u.damaged = false; u.damage_note = '';
+      await persist(current); renderLoad(); return;
+    }
+    const note = prompt('Damage on unit #' + u.n + ' (' + u.vin + '). What is damaged?', '');
+    if (note === null) return;
+    u.damaged = true; u.damage_note = note.trim();
+    await persist(current); renderLoad();
+    if (confirm('Take a damage photo of unit #' + u.n + ' now?')) { dmgFor = u; $('dmgPhoto').click(); }
+  }
+
   // ---------- BOL FORM ----------
   const HEAD = [['fShipper', 'shipper'], ['fPo', 'po'], ['fBol', 'bol_no'], ['fOrder', 'order_no'], ['fExpected', 'expected_pcs'],
     ['fCarrier', 'carrier'], ['fTrailer', 'trailer'], ['fSeal', 'seal'], ['fArc', 'arcbest_ref'], ['fLot', 'lot'], ['fNotes', 'notes']];
@@ -253,8 +377,37 @@
     $('formSave').textContent = isEdit ? 'Save' : 'Looks right: start scanning units';
     $('ocrBox').hidden = true;
     renderBolExtra();
+    fillApptSelect();
     show('form');
+    refreshBoard(false);
   }
+  // Appointment picker: auto-matched from PO / trailer until the person picks one themselves
+  function fillApptSelect() {
+    const L = draft, sel = $('fAppt');
+    const list = board.appts || [];
+    if (!L.appt_manual) {
+      const m = window.Dock.match(list, { po: $('fPo').value, bol_no: $('fBol').value, trailer: $('fTrailer').value });
+      L.appt = m ? Object.assign({}, m.appt, { how: m.how }) : (L.appt && L.appt.picked ? L.appt : null);
+    }
+    const have = L.appt && !list.some((a) => a.id === L.appt.id) ? [L.appt] : [];
+    sel.innerHTML = '<option value="">' + (list.length ? 'No appointment: book it on the dock board as a walk-in' : 'None' + (signedIn() ? '' : ' (sign in to see the dock board)')) + '</option>' +
+      have.concat(list).map((a) => '<option value="' + a.id + '">' + esc(apptLabel(a)) + '</option>').join('');
+    sel.value = L.appt ? String(L.appt.id) : '';
+    const fixed = (L.dock_photos || []).some((p) => p.remote_id) || L.dock_done;
+    sel.disabled = fixed;
+    const n = $('fApptNote');
+    if (L.appt && L.appt.how && !L.appt_manual) n.textContent = 'Matched by ' + L.appt.how + '. Photos save to this appointment.';
+    else if (L.appt) n.textContent = 'Photos save to this appointment.';
+    else n.textContent = list.length ? 'No match on PO or trailer. Pick one if it is on the board.' : (board.at ? '' : 'Dock board not loaded yet.');
+    n.textContent += board.at ? ' (board as of ' + fmtTime(board.at) + ')' : '';
+    if (fixed) n.textContent = 'Photos are already saved to this appointment, so it can no longer be changed here.';
+  }
+  function useAppt(a) {
+    // fill blanks from the booking; never overwrite what the BOL says
+    const fill = (id, v) => { const el = $(id); if (v && !el.value.trim()) { el.value = v; el.classList.add('ocr-filled'); } };
+    fill('fPo', a.ref_no); fill('fCarrier', a.carrier); fill('fTrailer', a.trailer_no); fill('fSeal', a.seal_no);
+  }
+
   function renderBolExtra() {
     const L = draft, bits = [];
     if (L.bol_desc) bits.push('BOL shows: <strong>' + esc(L.bol_desc) + '</strong>');
@@ -291,6 +444,8 @@
       if (r.fields.description) L.bol_desc = r.fields.description;
       if (r.fields.trailer_box) L.trailer_box = r.fields.trailer_box;
       renderBolExtra();
+      fillApptSelect();
+      if (L.appt && !L.appt_manual) useAppt(L.appt);
     };
     try {
       const r = await window.BOLReader.read(src, {
@@ -337,6 +492,7 @@
     ocrRun++;
     await persist(L);
     cleanPhotos(L);
+    pumpPhotos(L);
     openLoad(L);
     if (isNew) setTimeout(() => goTo('item'), 100);   // straight from the BOL into scanning
   }
@@ -366,7 +522,7 @@
     if (lk && camOn) camStop();
     $('sendCard').hidden = lk;
     $('reopenBtn').hidden = !lk;
-    renderStatus(); renderUnits(); renderPhotos(); renderChecklist(); renderEntry(true);
+    renderStatus(); renderUnits(); renderPhotos(); renderDockPhotos(); renderChecklist(); renderEntry(true);
   }
   function renderStatus() {
     const L = current, s = L.sync || {}, box = $('statusBox');
@@ -387,8 +543,9 @@
     const rows = L.lines.slice().sort((a, b) => b.n - a.n);   // newest on top
     $('unitBody').innerHTML = rows.length ? rows.map((u) =>
       '<tr class="' + (u.id === lastUnitId ? 'fresh' : '') + '"><td class="n">' + u.n + '</td><td>' + esc(u.item) + '<div class="sm-color">' + esc(u.color) + '</div></td><td class="vin">' + esc(u.vin) +
-      (L.bol_vins.length && !L.bol_vins.includes(u.vin) ? ' <span class="tag-bad">not on BOL</span>' : '') + '</td><td class="col-color">' + esc(u.color) + '</td><td>' +
-      (lk ? '' : '<button class="del-btn" data-id="' + esc(u.id) + '">X</button>') + '</td></tr>').join('')
+      (L.bol_vins.length && !L.bol_vins.includes(u.vin) ? ' <span class="tag-bad">not on BOL</span>' : '') +
+      (u.damaged ? '<div class="dmg-note">DAMAGED' + (u.damage_note ? ': ' + esc(u.damage_note) : '') + '</div>' : '') + '</td><td class="col-color">' + esc(u.color) + '</td><td class="row-btns">' +
+      (lk ? '' : '<button class="dmg-btn' + (u.damaged ? ' on' : '') + '" data-dmg="' + esc(u.id) + '">Dmg</button><button class="del-btn" data-id="' + esc(u.id) + '">X</button>') + '</td></tr>').join('')
       : '<tr><td colspan="5" class="meta">No units scanned yet.</td></tr>';
     const by = {};
     L.lines.forEach((l) => { const k = l.item + ' ' + l.color; by[k] = (by[k] || 0) + 1; });
@@ -623,9 +780,9 @@
   function csvCell(v) { const s = String(v == null ? '' : v); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
   function buildCsv(L) {
     const head = ['Load ref', 'Site', 'Shipper', 'Bill-to', 'PO', 'Order no', 'BOL no', 'Lot', 'ArcBest ref', 'Carrier', 'Trailer', 'Seal',
-      'Unit #', 'Item', 'Description', 'VIN', 'Color', 'Qty', 'Scanned at', 'Scanned by'];
+      'Unit #', 'Item', 'Description', 'VIN', 'Color', 'Qty', 'Scanned at', 'Scanned by', 'Damage', 'Dock board conf'];
     const rows = L.lines.slice().sort((a, b) => a.n - b.n).map((u) => [L.ref, L.site, L.shipper, L.bill_to, L.po, L.order_no, L.bol_no, u.lot, L.arcbest_ref,
-      L.carrier, L.trailer, L.seal, u.n, u.item, u.item_desc, u.vin, u.color, u.qty, new Date(u.scanned_at).toLocaleString(), u.scanned_by]);
+      L.carrier, L.trailer, L.seal, u.n, u.item, u.item_desc, u.vin, u.color, u.qty, new Date(u.scanned_at).toLocaleString(), u.scanned_by, u.damaged ? 'DAMAGED' + (u.damage_note ? ': ' + u.damage_note : '') : '', (L.appt && L.appt.conf_no) || '']);
     return [head].concat(rows).map((r) => r.map(csvCell).join(',')).join('\r\n');
   }
   const fileBase = (L) => (L.ref + ' ' + (L.po || L.bol_no || '')).trim().replace(/[^A-Za-z0-9 ._-]/g, '-');
@@ -646,22 +803,52 @@
     syncAll(true);
   }
 
+  // Dock board steps when a load is finished: make sure there is an appointment (walk-in booking if none),
+  // mark it Done with trailer / seal filled in, queue the BOL pages, and upload the photos.
+  async function dockFinish(L) {
+    L.dock_err = '';
+    if (!signedIn() || !isAdmin() || !navigator.onLine) return;
+    if (!(L.appt && L.appt.id) && CFG.dock.bookWalkIns) {
+      const r = await window.Dock.bookWalkIn(settings.token, L);
+      if (r && r.ok && r.appointment) { L.appt = { id: r.appointment.id, conf_no: r.appointment.conf_no, ref_no: r.appointment.ref_no, how: 'walk-in' }; L.walk_in = true; await persist(L); }
+      else if (r && r.error === 'signed_out') { signedOut(); return; }
+      else { L.dock_err = 'Walk-in booking: ' + ((r && r.message) || 'failed'); return; }
+    }
+    if (!(L.appt && L.appt.id)) return;
+    if (CFG.dock.markDone && !L.dock_done) {
+      const p = { status: 'DONE' };
+      const a = (board.appts || []).find((x) => x.id === L.appt.id) || {};
+      if (L.trailer && !a.trailer_no) p.trailer_no = L.trailer;
+      if (L.seal && !a.seal_no) p.seal_no = L.seal;
+      if (L.carrier && L.walk_in) p.actual_carrier = L.carrier;
+      const r = await window.Dock.update(settings.token, L.appt.id, p);
+      if (r && r.ok) { L.dock_done = true; await persist(L); }
+      else if (r && r.error === 'signed_out') { signedOut(); return; }
+      else L.dock_err = 'Marking done on the dock board: ' + ((r && r.message) || 'failed');
+    }
+    await queueBolPages(L);
+    await pumpPhotos(L);
+  }
+
   let syncing = false;
   async function syncLoad(L, visible) {
     if (visible) busy(true, 'Sending load ' + L.ref + '...');
+    try { await dockFinish(L); } catch (e) { L.dock_err = e.message || String(e); }
     try {
       await cleanPhotos(L);
       const pdf = window.Packet.build(L).split(',')[1];
       const bolPdf = L.photos.length ? window.Packet.buildBol(L).split(',')[1] : '';
       const body = {
-        action: 'load', send_id: L.send_id || L.id, code: settings.code || '', name: settings.name || '', device: settings.device, app_version: APP_VERSION,
-        load: Object.assign({}, L, { photos: undefined, sync: undefined }),
+        action: 'load', send_id: L.send_id || L.id, token: settings.token || '', code: settings.code || '', name: settings.name || '', device: settings.device, app_version: APP_VERSION,
+        load: Object.assign({}, L, { photos: undefined, sync: undefined, dock_photos: undefined },
+          { dock: { conf_no: (L.appt && L.appt.conf_no) || '', walk_in: !!L.walk_in, photos: (L.dock_photos || []).filter((p) => p.kind !== 'paperwork').length,
+            photos_saved: (L.dock_photos || []).filter((p) => p.remote_id).length, error: L.dock_err || '' } }),
         pdf, pdf_name: fileBase(L) + ' load sheet.pdf', bol_pdf: bolPdf, bol_pdf_name: 'BOL ' + (L.bol_no || L.po || L.ref).replace(/[^A-Za-z0-9 ._-]/g, '-') + ' ' + L.ref + '.pdf', csv: buildCsv(L), csv_name: fileBase(L) + '.csv',
         photos: L.photos.map((p, i) => ({ name: fileBase(L) + ' BOL ' + (i + 1) + '.jpg', b64: p.dataUrl.split(',')[1] }))
       };
       const r = await api(body, 120000);
       if (!r.ok) {
-        L.sync = { error: r.badCode ? 'The crew code on this phone was not accepted. Tap "Not you?" on the home screen and enter it again.' : (r.error || 'The office did not accept it.') };
+        L.sync = { error: r.badCode ? 'Your sign-in was not accepted by the office. Sign out on the home screen and sign in again.' : (r.error || 'The office did not accept it.') };
       } else {
         L.sync = { sent_at: new Date().toISOString(), folder_url: r.folderUrl || '', emailed_to: r.emailedTo || '', sheet_row: r.row || '' };
       }
@@ -676,14 +863,20 @@
     syncing = true;
     try {
       for (const L of loads.filter((x) => x.status === 'closed' && !(x.sync && x.sync.sent_at))) await syncLoad(L, show && L === current);
+      for (const L of loads) {
+        const dockLeft = !(L.appt && L.appt.id) || (CFG.dock.markDone && !L.dock_done) || L.photos.some((p) => !p.dock_q);
+        if (L.status === 'closed' && L.sync && L.sync.sent_at && dockLeft) { try { await dockFinish(L); } catch (e) { /* next round */ } }
+        else pumpPhotos(L);
+      }
     } finally { syncing = false; }
     if (current && !views.load.hidden) renderLoad();
     else if (!views.home.hidden) renderHome();
   }
   function updatePills() {
     const n = loads.filter((x) => x.status === 'closed' && !(x.sync && x.sync.sent_at)).length;
-    $('queuePill').hidden = !n;
-    $('queuePill').textContent = n + ' to send';
+    const ph = loads.reduce((t, x) => t + (x.dock_photos || []).filter((p) => !p.remote_id && !p.fatal).length, 0);
+    $('queuePill').hidden = !n && !ph;
+    $('queuePill').textContent = [n ? n + ' load' + (n > 1 ? 's' : '') : '', ph ? ph + ' photo' + (ph > 1 ? 's' : '') : ''].filter(Boolean).join(', ') + ' to send';
   }
 
   // ---------- BOL reader files for offline use ----------
@@ -730,16 +923,27 @@
   $('backBtn').addEventListener('click', () => { ocrRun++; camStop(); renderHome(); });
   $('siBtn').addEventListener('click', signIn);
   $('siCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') signIn(); });
-  $('whoChange').addEventListener('click', () => {
-    if (!confirm('Change who is receiving on this phone?')) return;
-    $('siName').value = settings.name || ''; $('siCode').value = '';
-    settings.name = ''; settings.code = ''; saveSettings(); renderWho(); $('siName').focus();
+  $('whoChange').addEventListener('click', async () => {
+    const open = loads.filter((x) => x.status === 'closed' && !(x.sync && x.sync.sent_at)).length;
+    if (!confirm((open ? open + ' finished load(s) have not sent yet. They will send after the next sign-in. ' : '') + 'Sign out ' + settings.name + ' on this phone?')) return;
+    if (settings.token && navigator.onLine) window.Dock.logout(settings.token);
+    $('siName').value = settings.name || '';
+    settings.name = ''; settings.token = ''; settings.role = ''; settings.code = ''; saveSettings(); renderWho(); $('siName').focus();
   });
   $('newPhoto').addEventListener('change', (e) => newFromPhoto(e.target));
   $('newManual').addEventListener('click', () => openForm(newLoad(), false));
   $('loadList').addEventListener('click', (e) => { const b = e.target.closest('.load-item'); if (b) { const L = loads.find((x) => x.id === b.dataset.id); if (L) openLoad(L); } });
 
   $('loadForm').addEventListener('submit', submitForm);
+  ['fPo', 'fBol', 'fTrailer'].forEach((id) => $(id).addEventListener('change', () => { if (draft) fillApptSelect(); }));
+  $('fAppt').addEventListener('change', () => {
+    const id = Number($('fAppt').value);
+    const a = (board.appts || []).find((x) => x.id === id) || (draft.appt && draft.appt.id === id ? draft.appt : null);
+    draft.appt_manual = true;
+    draft.appt = a ? Object.assign({}, a, { how: '', picked: true }) : null;
+    if (a) useAppt(a);
+    fillApptSelect();
+  });
   $('formCancel').addEventListener('click', () => { ocrRun++; if (editing && current) openLoad(current); else renderHome(); });
   $('ocrImg').addEventListener('click', () => viewPhoto($('ocrImg').src));
   ['fPo', 'fBol', 'fOrder', 'fExpected', 'fCarrier', 'fTrailer', 'fSeal', 'fArc', 'fShipper'].forEach((id) => $(id).addEventListener('input', () => $(id).classList.remove('ocr-filled', 'ocr-conflict')));
@@ -760,6 +964,8 @@
     if (d && confirm('Remove this BOL photo?')) { current.photos = current.photos.filter((p) => p.id !== d); await persist(current); renderLoad(); }
   });
   $('unitBody').addEventListener('click', async (e) => {
+    const dm = e.target.dataset.dmg;
+    if (dm && !locked()) { const u = current.lines.find((l) => l.id === dm); if (u) markDamage(u); return; }
     const id = e.target.dataset.id; if (!id || locked()) return;
     const u = current.lines.find((l) => l.id === id);
     if (!u || !confirm('Remove unit #' + u.n + ' (' + u.vin + ')?')) return;
@@ -767,6 +973,27 @@
     await persist(current); renderLoad();
   });
   $('closeBtn').addEventListener('click', onClose);
+  document.querySelectorAll('#phShoot .ph-shot input').forEach((inp) => inp.addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    if (!f || !current) return;
+    const k = e.target.closest('.ph-shot').dataset.k;
+    let note = '';
+    if (k === 'damage') { note = prompt('What is damaged? (optional)', '') || ''; }
+    addDockPhoto(current, k, f, note.trim());
+  }));
+  $('dmgPhoto').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0]; e.target.value = '';
+    if (!f || !current || !dmgFor) return;
+    const u = dmgFor; dmgFor = null;
+    addDockPhoto(current, 'damage', f, 'Unit #' + u.n + ' VIN ' + u.vin + (u.damage_note ? ': ' + u.damage_note : ''));
+  });
+  $('dockGrid').addEventListener('click', async (e) => {
+    const v = e.target.dataset.dview, d = e.target.dataset.ddel;
+    if (v != null) { const p = current.dock_photos[+v]; viewPhoto(p.data || p.thumb); }
+    if (d && confirm('Delete this photo? It has not been saved to the dock board yet.')) {
+      current.dock_photos = current.dock_photos.filter((p) => p.id !== d); await persist(current); renderDockPhotos();
+    }
+  });
   $('reopenBtn').addEventListener('click', async () => {
     const sent = current.sync && current.sync.sent_at;
     if (!confirm(sent ? 'This load was already sent. Reopen it to fix it? When you finish again, the office gets an UPDATED email and the sheet rows are replaced.' : 'Reopen this load? It will not send until you finish it again.')) return;
@@ -851,8 +1078,9 @@
     try { loads = await dbAll(); } catch (e) { loads = []; alert('Phone storage is not available (private browsing?). Loads cannot be saved in this mode.'); }
     loads.forEach((L) => { L.lines = L.lines || []; L.photos = L.photos || []; L.bol_vins = L.bol_vins || []; L.bol_items = L.bol_items || []; L.sync = L.sync || {}; });
     const cutoff = Date.now() - CFG.keepSentDays * 86400000;
-    for (const L of loads.filter((x) => x.sync.sent_at && Date.parse(x.sync.sent_at) < cutoff)) await dbDel(L.id);
-    loads = loads.filter((x) => !(x.sync.sent_at && Date.parse(x.sync.sent_at) < cutoff));
+    const old = (x) => x.sync.sent_at && Date.parse(x.sync.sent_at) < cutoff && !(x.dock_photos || []).some((p) => !p.remote_id && !p.fatal);
+    for (const L of loads.filter(old)) await dbDel(L.id);
+    loads = loads.filter((x) => !old(x));
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     updatePills();
     renderHome();
@@ -860,6 +1088,7 @@
     weather(); setInterval(weather, 30 * 60000);
     net();
     setInterval(() => syncAll(false), 60000);
+    refreshBoard(true); setInterval(() => refreshBoard(false), 5 * 60000);
     setTimeout(warmOcr, 4000);
     setTimeout(() => window.LWHScanner && window.LWHScanner.warm(), 2500);
   }

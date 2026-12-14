@@ -28,19 +28,19 @@
 <!-- ============ HOME ============ -->
 <main id="viewHome" class="view">
   <section id="signCard" class="card sign-card" hidden>
-    <h3>Who is receiving?</h3>
-    <p class="hint">Type your name and the crew code from the LWH manager. You only do this once on this phone.</p>
+    <h3>Sign in</h3>
+    <p class="hint">Use the same name and PIN as the dock board (schedule.logisticswarehouse.net). You only do this once on this phone. It needs signal.</p>
     <div class="grid2">
-      <label class="field"><span>First and last name</span><input id="siName" class="big" autocomplete="name" maxlength="60"></label>
-      <label class="field"><span>Crew code</span><input id="siCode" class="big" type="password" inputmode="numeric" maxlength="12"></label>
+      <label class="field"><span>Name</span><input id="siName" class="big" autocomplete="username" maxlength="60"></label>
+      <label class="field"><span>PIN</span><input id="siCode" class="big" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8"></label>
     </div>
     <p id="siMsg" class="msg err" role="alert"></p>
-    <button id="siBtn" class="btn btn-primary btn-xl">Start</button>
+    <button id="siBtn" class="btn btn-primary btn-xl">Sign in</button>
   </section>
 
   <div id="whoBar" class="who-bar" hidden>
     <span>Receiving: <strong id="whoName"></strong> <span class="meta" id="whoSite"></span></span>
-    <button id="whoChange" class="link-btn">Not you?</button>
+    <button id="whoChange" class="link-btn">Sign out</button>
   </div>
 
   <div id="homeActions" class="home-actions">
@@ -84,6 +84,7 @@
       <label class="field"><span>ArcBest ref (801...)</span><input id="fArc" class="big" inputmode="numeric"></label>
       <label class="field"><span>Lot (arrival date)</span><input id="fLot" class="big" placeholder="mm-dd-yy"></label>
     </div>
+    <label class="field"><span>Dock board appointment</span><select id="fAppt" class="big"></select><em id="fApptNote" class="appt-note"></em></label>
     <label class="field"><span>Notes</span><textarea id="fNotes" class="big" rows="2"></textarea></label>
     <div id="bolExtra" class="meta bol-extra"></div>
     <p id="formMsg" class="msg err" role="alert"></p>
@@ -125,6 +126,17 @@
   <h2 class="section-title">Units scanned <span id="unitCountLbl" class="meta"></span></h2>
   <div id="itemSummary" class="item-summary"></div>
   <div class="table-wrap"><table class="units"><thead><tr><th>#</th><th>Item</th><th>VIN</th><th class="col-color">Color</th><th></th></tr></thead><tbody id="unitBody"></tbody></table></div>
+
+  <h2 class="section-title">Load photos <span id="phCount" class="meta"></span></h2>
+  <div id="phShoot" class="ph-shoot">
+    <label class="ph-shot" data-k="seal"><input type="file" accept="image/*" capture="environment" hidden><i class="cam-ic"></i><b>Seal</b><em data-ck="seal"></em></label>
+    <label class="ph-shot" data-k="open"><input type="file" accept="image/*" capture="environment" hidden><i class="cam-ic"></i><b>Trailer open</b><em data-ck="open"></em></label>
+    <label class="ph-shot" data-k="load"><input type="file" accept="image/*" capture="environment" hidden><i class="cam-ic"></i><b>Product</b><em data-ck="load"></em></label>
+    <label class="ph-shot dmg" data-k="damage"><input type="file" accept="image/*" capture="environment" hidden><i class="cam-ic"></i><b>Damage</b><em data-ck="damage"></em></label>
+  </div>
+  <p id="phStatus" class="meta ph-status"></p>
+  <div id="dockGrid" class="photo-grid"></div>
+  <input id="dmgPhoto" type="file" accept="image/*" capture="environment" hidden>
 
   <div class="bol-facts" id="bolFacts"></div>
   <h2 class="section-title">BOL photos</h2>
@@ -169,6 +181,7 @@
 <script src="items.js"></script>
 <script src="bol.js"></script>
 <script src="docscan.js"></script>
+<script src="dock.js"></script>
 <script src="packet.js"></script>
 <script src="scanner.js"></script>
 <script src="app.js"></script>
